@@ -261,6 +261,8 @@ MODELS.update({
 })
 
 ap = argparse.ArgumentParser()
+for _g22 in ['srlora', 'srlora_off', 'nf4shim', 'mgsa_offl', 'mgsa_aoff', 'ggufpk_fi', 'prec_fp8bw', 'prec_mxfp8g', 'nf4gen_r8']:  # gate 22 cells (descriptions set below)
+    MODELS.setdefault(_g22, "gate 22")
 ap.add_argument("--cell", required = True, choices = ["env", "build", "build_ct", "build_hd512", *MODELS])
 ap.add_argument("--out", required = True)
 ap.add_argument("--steps", type = int, default = 5)
@@ -7803,8 +7805,8 @@ MODELS.update({
     "srlora": "built:llama FastLanguageModel bf16 LoRA + modules_to_save embed_tokens / lm_head, SFTTrainer 4 steps (unsloth #20133: SR for trained bf16 weights under LoRA)",
     "srlora_off": "as srlora with UNSLOTH_BF16_STOCHASTIC_ROUNDING=0 (kill switch: the reference)",
     "nf4shim": "built:llama FastLanguageModel load_in_4bit LoRA with UNSLOTH_BNB_SHIM=1 (unsloth #20096 NF4 stand-in over the real bitsandbytes): trains or refuses cleanly",
-    "flm16_gcoffl": "flm16 with UNSLOTH_GC_SAVE_ATTENTION=offload (zoo #2959: offload through the GC pinned pool)",
-    "flm16_gcauto": "flm16 with UNSLOTH_GC_SAVE_ATTENTION auto, UNSLOTH_GC_SAVE_ATTENTION_AUTO_OFFLOAD=1, MIN_SEQ=16 (zoo #2959 opt-in host fallback)",
+    "mgsa_offl": "mgsa_llama with UNSLOTH_GC_SAVE_ATTENTION=offload (zoo #2959: offload through the GC pinned pool)",
+    "mgsa_aoff": "mgsa_llama with UNSLOTH_GC_SAVE_ATTENTION auto, UNSLOTH_GC_SAVE_ATTENTION_AUTO_OFFLOAD=1, MIN_SEQ=16 (zoo #2959 opt-in host fallback)",
     "ggufpk_fi": "tiny llama GGUF, FastLanguageModel gguf_file + fast_inference = True (unsloth #20098): a named refusal before anything loads",
     "prec_fp8bw": "built:llama FastModel float8_training = 'fp8_blockwise' (unsloth #20136 measured gates): refusal on ROCm, or trains",
     "prec_mxfp8g": "built:llama FastModel float8_training = 'mxfp8_grouped' (unsloth #20136): refusal on ROCm, or trains",
@@ -7909,13 +7911,15 @@ def cell_nf4shim():
 
 
 def cell_flm16_sa():
-    """zoo #2959: flm16 under UNSLOTH_GC_SAVE_ATTENTION=offload / auto + AUTO_OFFLOAD=1. cell_flm records the saved
-    attention stats; this adds whether this device keeps anything, the pooled host bytes and the ROCm kernel probe."""
+    """zoo #2959: mgsa_llama (16384-token LoRA, GC unsloth) under UNSLOTH_GC_SAVE_ATTENTION=offload / auto +
+    AUTO_OFFLOAD=1 (flm16's 64 tokens never route to saved attention). Adds the saved attention stats, whether this
+    device keeps anything, the pooled host bytes and the ROCm kernel probe."""
     import torch
-    cell_flm(False)
+    cell_mg("mgsa_llama")
     try:
         import importlib
         sa = importlib.import_module("unsloth_zoo.saved_attention")
+        res["saved_attention_stats"] = dict(getattr(sa, "SAVED_ATTENTION_STATS", {}) or {})
         dev = torch.device("cuda", torch.cuda.current_device())
         res["sa_requested"] = safe(sa.save_attention_requested)
         res["sa_enabled_device"] = safe(lambda: sa.save_attention_enabled(dev))
@@ -7994,12 +7998,12 @@ def cell_prec():
 
 
 CELLS.update({"srlora": cell_srlora, "srlora_off": cell_srlora, "nf4shim": cell_nf4shim,
-              "flm16_gcoffl": cell_flm16_sa, "flm16_gcauto": cell_flm16_sa, "ggufpk_fi": cell_ggufpk_fi,
+              "mgsa_offl": cell_flm16_sa, "mgsa_aoff": cell_flm16_sa, "ggufpk_fi": cell_ggufpk_fi,
               "prec_fp8bw": cell_prec, "prec_mxfp8g": cell_prec, "nf4gen_r8": cell_nf4gen})
 _G21_ENV.update({"srlora": {"UNSLOTH_BF16_STOCHASTIC_ROUNDING": None}, "srlora_off": {"UNSLOTH_BF16_STOCHASTIC_ROUNDING": "0"},
                  "nf4shim": {"UNSLOTH_BNB_SHIM": "1"},
-                 "flm16_gcoffl": {"UNSLOTH_GC_SAVE_ATTENTION": "offload"},
-                 "flm16_gcauto": {"UNSLOTH_GC_SAVE_ATTENTION": None, "UNSLOTH_GC_SAVE_ATTENTION_AUTO_OFFLOAD": "1",
+                 "mgsa_offl": {"UNSLOTH_GC_SAVE_ATTENTION": "offload"},
+                 "mgsa_aoff": {"UNSLOTH_GC_SAVE_ATTENTION": None, "UNSLOTH_GC_SAVE_ATTENTION_AUTO_OFFLOAD": "1",
                                   "UNSLOTH_GC_SAVE_ATTENTION_MIN_SEQ": "16"},
                  "nf4gen_r8": {"UNSLOTH_GEMV_MAX_ROWS": "8"}})
 
