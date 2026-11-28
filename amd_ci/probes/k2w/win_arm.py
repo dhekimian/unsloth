@@ -458,19 +458,29 @@ def install_sdpa_wrapper(torch, contig: bool) -> dict:
     box = {"calls": 0, "strided": 0, "made_contig": 0, "keys": {}}
     orig = F.scaled_dot_product_attention
 
-    def sdpa(q, k, v, *args, **kw):
+    def sdpa(*args, **kw):
+        # positional (q, k, v, mask, ...) or diffusers' keyword form (query=, key=, value=, attn_mask=, ...)
+        args = list(args)
+        names = ("query", "key", "value")
+        qkv = [args[i] if i < len(args) else kw.get(n) for i, n in enumerate(names)]
+        q, k, v = qkv
         box["calls"] += 1
         strided = not (q.is_contiguous() and k.is_contiguous() and v.is_contiguous())
         if strided:
             box["strided"] += 1
+        mask = args[3] if len(args) > 3 else kw.get("attn_mask")
         if len(box["keys"]) < 12:
             key = (f"q{tuple(q.shape)}s{tuple(q.stride())} k{tuple(k.shape)}s{tuple(k.stride())} "
-                   f"mask={'none' if kw.get('attn_mask') is None and (len(args) < 1 or args[0] is None) else 'yes'}")
+                   f"mask={'none' if mask is None else 'yes'} kw={'query' in kw}")
             box["keys"][key] = box["keys"].get(key, 0) + 1
         if contig and strided:
-            q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
             box["made_contig"] += 1
-        return orig(q, k, v, *args, **kw)
+            for i, n in enumerate(names):
+                if i < len(args):
+                    args[i] = args[i].contiguous()
+                else:
+                    kw[n] = kw[n].contiguous()
+        return orig(*args, **kw)
 
     F.scaled_dot_product_attention = sdpa
     torch.nn.functional.scaled_dot_product_attention = sdpa

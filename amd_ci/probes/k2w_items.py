@@ -3,8 +3,9 @@
 process (probes/k2w/win_arm.py) rendering Krea-2-Turbo 1024^2, 8 steps, the same prompts and seeds (1 warm-up + 3 timed).
 
   wsmoke  device / arch / HIP, Triton import, Studio's compile-runtime answer (main tree)
-  krea    arms, order A B C D D C B A:
-            A  main tree, speed unset (Auto), Studio defaults
+  krea    arms, order A B C A B C (K2W_ORDER):
+            A  main tree, speed unset (Auto), Studio defaults; 1 warm-up + 5 timed (the deferred compile engages on
+               the 3rd generation, so timed 0 is the eager `off` phase and timed 1+ the compiled one)
             B  main tree, speed_mode=eager (keeps TunableOp / MIOpen db / weight pitch)
             C  B plus F.scaled_dot_product_attention fed contiguous q/k/v
             D  head tree (main + the job patch: unset speed on a no-compile ROCm load resolves eager), speed unset
@@ -26,7 +27,7 @@ PATTERNS = ["model_index.json", "scheduler/*", "tokenizer/*"] + [
     for x in ("config.json", f"{stem}.safetensors", f"{stem}.safetensors.index.json", f"{stem}-*-of-*.safetensors")
 ]
 GEN = {"width": 1024, "height": 1024, "steps": 8}
-ORDER = os.environ.get("K2W_ORDER", "ABCDDCBA")
+ORDER = os.environ.get("K2W_ORDER", "ABCABC")
 
 WSMOKE = r"""
 import json, sys
@@ -65,7 +66,7 @@ def item_wsmoke(ctx, obs):
 
 
 ARMS = {
-    "A": {"tree": "base", "load": {"model_kind": "pipeline"}, "args": []},
+    "A": {"tree": "base", "load": {"model_kind": "pipeline"}, "args": [], "prompts": 5},
     "B": {"tree": "base", "load": {"model_kind": "pipeline", "speed_mode": "eager"}, "args": []},
     "C": {"tree": "base", "load": {"model_kind": "pipeline", "speed_mode": "eager"}, "args": ["--sdpa-contig"]},
     "D": {"tree": "head", "load": {"model_kind": "pipeline"}, "args": []},
@@ -78,7 +79,8 @@ def _arm(ctx, arm: str, tag: str) -> dict:
     od = Path(ctx["work"]) / "krea"
     od.mkdir(parents = True, exist_ok = True)
     args = ["--root", tree, "--kind", "image", "--model", KREA, "--tag", tag, "--out", od,
-            "--load", json.dumps(spec["load"]), "--gen", json.dumps(GEN), "--prompts", "3", "--warmup", "1",
+            "--load", json.dumps(spec["load"]), "--gen", json.dumps(GEN), "--prompts", str(spec.get("prompts", 3)),
+            "--warmup", "1",
             *spec["args"]]
     rec = run_py(ctx, K2W / "win_arm.py", args, od / tag / "record.json", timeout = 3 * 3600, tag = tag)
     rec.update(arm = arm, tree = spec["tree"])

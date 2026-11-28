@@ -23,9 +23,26 @@ def _sps(r):
 
 
 def _by_arm(h):
+    """Per arm s/step; A splits into A_off (renders still at speed off) and A_comp (compiled renders after the one
+    that engaged the deferred compile, which carries the compile time)."""
     out: dict = {}
     for r in _rows(h):
-        out.setdefault(r.get("arm"), []).extend(_sps(r))
+        arm = r.get("arm")
+        if arm != "A":
+            out.setdefault(arm, []).extend(_sps(r))
+            continue
+        seen_compiled = False
+        for x in r.get("renders") or []:
+            v = x.get("s_per_step")
+            if not isinstance(v, (int, float)):
+                continue
+            if x.get("speed_mode") == "off":
+                out.setdefault("A_off", []).append(v)
+            elif seen_compiled:
+                out.setdefault("A_comp", []).append(v)
+            else:
+                seen_compiled = True
+                out.setdefault("A_engage", []).append(v)
     return out
 
 
@@ -83,19 +100,20 @@ def table(obs: dict) -> str:
                  f"auto_eager={d.get('rocm_auto_eager')} |")
     by = _by_arm(h)
     L.append("")
-    a = _med(by.get("A") or [])
-    for arm in "ABCD":
-        xs = by.get(arm) or []
-        m = _med(xs)
-        spread = (max(xs) - min(xs)) / m if xs and m else None
-        speed = (a / m) if a and m else None
-        L.append(f"arm {arm}: n {len(xs)} median s/step {m and round(m, 3)} spread {spread and round(spread, 3)} "
-                 f"speedup vs A {speed and round(speed, 3)}")
-    b, c = _med(by.get("B") or []), _med(by.get("C") or [])
-    if a and (b or c):
-        best = max(x for x in ((a / b) if b else 0, (a / c) if c else 0))
-        L.append(f"VERDICT carbon2#2: {'KILL' if best < KILL else 'KEEP'} (best of B/C {round(best, 3)}x vs A; "
-                 f"kill line {KILL}x)")
-    else:
-        L.append("VERDICT carbon2#2: INCONCLUSIVE (missing A or B/C timings)")
+    for ref in ("A_off", "A_comp"):
+        a = _med(by.get(ref) or [])
+        for arm in ("A_off", "A_engage", "A_comp", "B", "C", "D"):
+            xs = by.get(arm) or []
+            m = _med(xs)
+            spread = (max(xs) - min(xs)) / m if xs and m else None
+            speed = (a / m) if a and m else None
+            L.append(f"vs {ref}: arm {arm}: n {len(xs)} median s/step {m and round(m, 3)} spread "
+                     f"{spread and round(spread, 3)} speedup {speed and round(speed, 3)}")
+        b, c = _med(by.get("B") or []), _med(by.get("C") or [])
+        if a and (b or c):
+            best = max((a / b) if b else 0, (a / c) if c else 0)
+            L.append(f"VERDICT carbon2#2 vs {ref}: {'KILL' if best < KILL else 'KEEP'} (best of B/C {round(best, 3)}x; "
+                     f"kill line {KILL}x)")
+        else:
+            L.append(f"VERDICT carbon2#2 vs {ref}: INCONCLUSIVE (missing timings)")
     return "\n".join(f"- {x}" if x and not x.startswith(("-", "|")) else x for x in L)
