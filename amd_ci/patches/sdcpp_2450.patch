@@ -1,0 +1,48 @@
+From c19ff8d9a46e2672a8e2e6c57c55a101e9d1f3d5 Mon Sep 17 00:00:00 2001
+From: Daniel Han <danielhanchen@gmail.com>
+Date: Sat, 28 Nov 2026 07:11:42 -0800
+Subject: [PATCH] fix(vulkan): keep CPU-offloaded weights in pageable RAM
+ (#2450)
+
+Cherry-picked from upstream leejet/stable-diffusion.cpp PR #2450
+(MIT). Only the Vulkan guard is taken; the fork's params_buffer_type_for
+condition is otherwise unchanged.
+
+(cherry picked from commit 58d1126febec89040ead4e136d7467a0e6fe6746)
+---
+ docs/performance.md   | 2 ++
+ src/model_manager.cpp | 4 +++-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/docs/performance.md b/docs/performance.md
+index 9384797..dd8021d 100644
+--- a/docs/performance.md
++++ b/docs/performance.md
+@@ -153,6 +153,8 @@ See [backend selection](./backend.md) for full syntax.
+ 
+ `--offload-to-cpu` keeps the source parameters in system RAM and creates compute-side GPU replicas on demand. Unpinned replicas remain resident for reuse, but automatic graph-cut execution evicts them from the last segment backward when the next weight or compute allocation needs space. Disk-backed parameters follow the same policy without retaining a RAM source copy.
+ 
++On Vulkan, CPU-offloaded weights use pageable system RAM, leaving the driver's host buffer capacity available for transfers.
++
+ When a graph has cut markers and its missing weights plus incremental compute workspace exceed the available device headroom, it runs its fixed segment list in order. A reusable monolithic compute buffer is not counted as a new allocation. An explicit `--max-vram` budget deducts already-resident managed weights and compute/cache buffers registered by every runner sharing the device, so later graph runs remain segmented when the full graph exceeds the budget. The current segment's weights are pinned during compute, and the next parameter-bearing segment is prefetched when the device supports asynchronous transfer. No opt-in streaming flag is required.
+ 
+ When choosing between monolithic and segmented execution, the runner requires
+diff --git a/src/model_manager.cpp b/src/model_manager.cpp
+index 98b2b9c..d96c986 100644
+--- a/src/model_manager.cpp
++++ b/src/model_manager.cpp
+@@ -1208,8 +1208,10 @@ ggml_backend_buffer_type_t ModelManager::params_buffer_type_for(const TensorStat
+     }
+     ggml_backend_buffer_type_t params_buft = nullptr;
+     if (state.compute_backend != nullptr && state.params_backend != state.compute_backend) {
++        // Vulkan host buffers are driver allocations. Keeping offloaded weights in them
++        // can exhaust Vulkan memory even after their device copies have been evicted.
+         ggml_backend_dev_t compute_dev = ggml_backend_get_device(state.compute_backend);
+-        if (compute_dev != nullptr) {
++        if (compute_dev != nullptr && !sd_backend_is(state.compute_backend, "Vulkan")) {
+             params_buft = ggml_backend_dev_host_buffer_type(compute_dev);
+         }
+     } else if (state.params_backend == state.compute_backend) {
+-- 
+2.43.0
+
