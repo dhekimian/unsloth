@@ -1,0 +1,4 @@
+thenoise/vae/fused.py, thenoise/vae/flux2.py and thenoise/utils/attention.py are copied from lemonade-sdk/thenoise at
+commit b592e018ae8f5c5dadce66c0c79ff9efd728a301 (Apache License 2.0, see LICENSE). The only change: flux2.py's imports
+of thenoise.utils.loader / safetensors / setup_logging (file-loading helpers) are replaced by inline stubs. Used only as
+a measurement arm in AMD CI.

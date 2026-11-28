@@ -1,0 +1,7 @@
+diff --git a/studio/backend/tests/data/amd_ci_r13_stripvae_marker.txt b/studio/backend/tests/data/amd_ci_r13_stripvae_marker.txt
+new file mode 100644
+index 0000000..d5b3a62
+--- /dev/null
++++ b/studio/backend/tests/data/amd_ci_r13_stripvae_marker.txt
+@@ -0,0 +1 @@
++AMD CI r13 strip VAE step 0: identical code to the base; the probe measures main's decode against a vendored arm.
