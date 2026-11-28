@@ -1,0 +1,105 @@
+name: "AMD CI: validate PR 20152"
+
+# Generated from amd_ci/templates/workflow.yml. Edit the PROBE and CRITERIA env
+# values, and the tests/args, rather than the plumbing.
+#
+# Two jobs, because two jobs of this workflow may land on the SAME machine and
+# then share its one GPU:
+#   suites  masks the GPU, so it cannot perturb a measurement running beside it
+#   gpu     is the only job allowed to allocate, and is serialised against every
+#           other run of the same concurrency group
+#
+# They may equally land on different machines: the Linux pool is at least seven
+# (a 24-way matrix ran essentially concurrently across seven distinct hosts).
+# Nothing is shared between them, including the Docker image cache, so a job that
+# pulls an image does not make it available to the next one.
+#
+# This is the LINUX template. For the Windows boxes use
+# `scaffold.py --windows`, which emits templates/workflow_windows.yml.
+#
+# If your change needs no GPU measurement, delete the gpu job. If it needs no
+# test suites, delete suites. Do not delete the gate: it fails rather than
+# skipping, because a skip misreports missing hardware as nothing to see.
+
+on:
+  push:
+    branches: [amd-ci-g23-g22c3-lnx]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PR: "20152"
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  # Set to "1" for a PR already merged: compares the merge commit to its parent.
+  AMD1_BASE_OVERRIDE: "7d692c57614d2468182b8fc32b71242ba3b49650"
+  AMD1_HEAD_OVERRIDE: "41e4b2abc2e40d779f641013ea5d2ce66595814e"
+  MERGED: "0"
+  # Set by scaffold.py --patch: base = PATCH_BASE, head = PATCH_BASE plus this diff (relative to the checkout).
+  PATCH_BASE: ""
+  PATCH_FILE: ""
+  PATCH_SHA256: "__PATCH_SHA256__"
+
+jobs:
+
+  gpu:
+    name: "PR 20152 GPU check (shared GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 240
+    # --shared-gpu: no concurrency group, so a co-tenant may share the card.
+    # Correctness only; capability.py reports `exclusive_gpu` as a gap.
+    env:
+      AMD_CI_SHARED_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "pr20152-gpu"
+
+      - name: Hardware gate
+        run: |
+          set -euo pipefail
+          python3 amd_ci/lib/gate.py --no-torch --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 \
+            --out "$AMD_CI_WORK/out/host.json" || \
+          echo "note: gate ran before the venv exists; re-gated after install below"
+
+      - name: Resolve states
+        run: |
+          set -euo pipefail
+          ARGS=""
+          [ "$MERGED" = "1" ] && ARGS="--merged"
+          if [ -n "$PATCH_FILE" ]; then ARGS="--patch-base $PATCH_BASE --patch $GITHUB_WORKSPACE/$PATCH_FILE --patch-sha256 $PATCH_SHA256"; fi
+          python3 amd_ci/lib/states.py --repo "$UPSTREAM" --pr "$PR" $ARGS \
+            --root "$AMD_CI_WORK" --out "$AMD_CI_WORK/out/states.json"
+
+      - name: Environment and host gate (no Studio)
+        run: |
+          set -euo pipefail
+          echo "AMD_CI_PY=$(command -v python3)" >> "$GITHUB_ENV"
+          # No torch here, so rocm/gpu read UNDETERMINED: the criteria gates prove the GPU ran.
+          python3 "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --no-torch --out "$AMD_CI_WORK/out/host.json"
+
+      - name: Differential
+        run: |
+          set +e
+          "$AMD_CI_PY" amd_ci/lib/differential.py \
+            --states "$AMD_CI_WORK/out/states.json" \
+            --probe amd_ci/probes/train5_probe.py \
+            --criteria amd_ci/criteria/amdgate_rocm.py \
+            --out-dir "$AMD_CI_WORK/out/gpu" \
+            --python "$AMD_CI_PY" -- --unit g22c3 --state-repo unsloth --transformers 5.24.0 --trl 1.18.0 --cells env,flm16,srlora,srlora_off,nf4shim,flm4,flm16_gcoffl,flm16_gcauto,flm16_gcsave,ggufpk_fi,prec_fp8bw,prec_mxfp8g,nf4gen,nf4gen_r4,nf4gen_r8,int8env,int8rec,fft16,afit,afit_off,ggufpk,ggufpk_ref,otf_nvfp4 --companion-repo https://github.com/unslothai/unsloth-zoo --companion-base 429e00f97fc2d524a033c4e89affe2f09dbb872c --companion-head 1ddf94c7ce389a9955f24bed11cffeddf1234933 --venv "$AMD_CI_WORK/tvenv" --tests tests/test_nf4_triton_gemv.py tests/test_nf4_gemv_rep1.py tests/test_nf4_gemv_rep2.py tests/test_nf4_gemv_rep3.py tests/test_nf4_gemv_rows_per_program.py tests/test_nf4_gemv_rows_dynamic_compile.py tests/test_bf16_stochastic_rounding_lora.py tests/test_bnb_shim.py tests/test_bnb_shim_gpu.py tests/test_gguf_fast_inference_cpu_packed.py tests/test_gguf_packed_merge_and_routing.py tests/test_gguf_packed_parallel_routes.py tests/test_precision_registry.py tests/test_onthefly_fp4.py --repeat flm16,srlora,srlora_off,flm16_gcoffl,flm16_gcauto,nf4shim,flm4 --extra-pip gguf --companion-tests tests/test_gguf_kernels.py tests/test_gguf_kernels_rocm_routes.py tests/test_gguf_kernels_launch_contract.py tests/test_gc_saved_attention.py tests/test_lora_frozen_base_fused_hook.py tests/test_fused_linear_jsd.py --companion-tests-from-head tests/test_gguf_kernels.py tests/test_gguf_kernels_rocm_routes.py tests/test_gguf_kernels_launch_contract.py tests/test_gc_saved_attention.py tests/test_lora_frozen_base_fused_hook.py tests/test_fused_linear_jsd.py --both-files amd_ci/patches/nf4_reps22.json --tests-from-head tests/test_nf4_triton_gemv.py tests/test_nf4_gemv_rows_per_program.py tests/test_nf4_gemv_rows_dynamic_compile.py tests/test_bf16_stochastic_rounding_lora.py tests/test_bnb_shim.py tests/test_bnb_shim_gpu.py tests/test_gguf_fast_inference_cpu_packed.py tests/test_gguf_packed_merge_and_routing.py tests/test_gguf_packed_parallel_routes.py tests/test_precision_registry.py tests/test_onthefly_fp4.py tests/_onthefly_fp4_case.py !tests/_tiny_fixture_revisions.py
+          cat "$AMD_CI_WORK/out/gpu/VERDICT.md" >> "$GITHUB_STEP_SUMMARY"
+          # A finding keeps the job green; a NON-result (VOID / INCONCLUSIVE) does not.
+          python3 "$GITHUB_WORKSPACE/amd_ci/lib/announce.py" "$AMD_CI_WORK/out/gpu"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr20152-gpu
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
