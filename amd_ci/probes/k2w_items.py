@@ -9,6 +9,8 @@ process (probes/k2w/win_arm.py) rendering Krea-2-Turbo 1024^2, 8 steps, the same
             B  main tree, speed_mode=eager (keeps TunableOp / MIOpen db / weight pitch)
             C  B plus F.scaled_dot_product_attention fed contiguous q/k/v
             D  head tree (main + the job patch: unset speed on a no-compile ROCm load resolves eager), speed unset
+            E  A with UNSLOTH_DIFFUSION_ROCM_COMPILE=0 (a load that never compiles)
+            F  D with UNSLOTH_DIFFUSION_ROCM_COMPILE=0 (the patch's case)
 No token is read or passed; only the public unsloth/Krea-2-Turbo repo is fetched (token=False).
 """
 from __future__ import annotations
@@ -27,7 +29,7 @@ PATTERNS = ["model_index.json", "scheduler/*", "tokenizer/*"] + [
     for x in ("config.json", f"{stem}.safetensors", f"{stem}.safetensors.index.json", f"{stem}-*-of-*.safetensors")
 ]
 GEN = {"width": 1024, "height": 1024, "steps": 8}
-ORDER = os.environ.get("K2W_ORDER", "ABCABC")
+ORDER = os.environ.get("K2W_ORDER", "ABEFCAFEB")
 
 WSMOKE = r"""
 import json, sys
@@ -70,6 +72,9 @@ ARMS = {
     "B": {"tree": "base", "load": {"model_kind": "pipeline", "speed_mode": "eager"}, "args": []},
     "C": {"tree": "base", "load": {"model_kind": "pipeline", "speed_mode": "eager"}, "args": ["--sdpa-contig"]},
     "D": {"tree": "head", "load": {"model_kind": "pipeline"}, "args": []},
+    # a host where compile never engages (the env switch stands in for no Triton / a failed probe)
+    "E": {"tree": "base", "load": {"model_kind": "pipeline"}, "args": [], "env": {"UNSLOTH_DIFFUSION_ROCM_COMPILE": "0"}},
+    "F": {"tree": "head", "load": {"model_kind": "pipeline"}, "args": [], "env": {"UNSLOTH_DIFFUSION_ROCM_COMPILE": "0"}},
 }
 
 
@@ -82,7 +87,8 @@ def _arm(ctx, arm: str, tag: str) -> dict:
             "--load", json.dumps(spec["load"]), "--gen", json.dumps(GEN), "--prompts", str(spec.get("prompts", 3)),
             "--warmup", "1",
             *spec["args"]]
-    rec = run_py(ctx, K2W / "win_arm.py", args, od / tag / "record.json", timeout = 3 * 3600, tag = tag)
+    rec = run_py(ctx, K2W / "win_arm.py", args, od / tag / "record.json", timeout = 3 * 3600, tag = tag,
+                 extra_env = spec.get("env"))
     rec.update(arm = arm, tree = spec["tree"])
     return rec
 

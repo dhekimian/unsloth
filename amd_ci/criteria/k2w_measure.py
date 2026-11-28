@@ -64,8 +64,10 @@ def gates(obs: dict) -> list:
         ok = r.get("verdict") == "ok" and len(_sps(r)) >= 3
         out.append((f"{r.get('tag')} rendered 3 timed", ok, f"verdict {r.get('verdict')} {str(r.get('error'))[:200]}"))
         sm = (r.get("status") or {}).get("speed_mode")
-        if r.get("arm") in ("B", "C"):
+        if r.get("arm") in ("B", "C", "F"):
             out.append((f"{r.get('tag')} speed eager", sm == "eager", f"speed_mode {sm}"))
+        if r.get("arm") == "E":
+            out.append((f"{r.get('tag')} speed off", sm == "off", f"speed_mode {sm}"))
         if r.get("arm") == "C":
             made = sum(((x.get("sdpa") or {}).get("made_contig") or 0) for x in r.get("renders") or [])
             calls = sum(((x.get("sdpa") or {}).get("calls") or 0) for x in r.get("renders") or [])
@@ -102,13 +104,16 @@ def table(obs: dict) -> str:
     L.append("")
     for ref in ("A_off", "A_comp"):
         a = _med(by.get(ref) or [])
-        for arm in ("A_off", "A_engage", "A_comp", "B", "C", "D"):
+        for arm in ("A_off", "A_engage", "A_comp", "B", "C", "D", "E", "F"):
             xs = by.get(arm) or []
             m = _med(xs)
             spread = (max(xs) - min(xs)) / m if xs and m else None
             speed = (a / m) if a and m else None
             L.append(f"vs {ref}: arm {arm}: n {len(xs)} median s/step {m and round(m, 3)} spread "
                      f"{spread and round(spread, 3)} speedup {speed and round(speed, 3)}")
+        e, f = _med(by.get("E") or []), _med(by.get("F") or [])
+        if e and f:
+            L.append(f"patch (no-compile load): E off {round(e, 3)} -> F eager {round(f, 3)} s/step = {round(e / f, 3)}x")
         b, c = _med(by.get("B") or []), _med(by.get("C") or [])
         if a and (b or c):
             best = max((a / b) if b else 0, (a / c) if c else 0)
