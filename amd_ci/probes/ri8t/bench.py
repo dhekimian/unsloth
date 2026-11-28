@@ -159,12 +159,13 @@ def main() -> int:
         row["today_vs_oracle_equal"] = bool(torch.equal(ref, o_today[rs]))
         del acc, ref
         fns = {"today": lambda: R._launch_mm(xq, xs, wq, ws, None, o_today, m, n, k)}
-        outs = {}
+        scratch = torch.empty_like(o_today)
+        eq = {}
         compiled, failed = 0, []
         for cfg in tiles:
-            o = torch.empty_like(o_today)
-            f = tile_fn(cfg, xq, xs, wq, ws, o, m, n, k)
+            f = tile_fn(cfg, xq, xs, wq, ws, scratch, m, n, k)
             try:
+                scratch.zero_()
                 f()
                 torch.cuda.synchronize()
             except Exception as exc:  # noqa: BLE001 - a tile that does not build here
@@ -172,18 +173,18 @@ def main() -> int:
                 continue
             compiled += 1
             name = "tile:" + "x".join(map(str, cfg))
-            outs[name] = o
+            eq[name] = bool(torch.equal(scratch, o_today))
             fns[name] = f
         if KH is not None:
-            o = torch.empty_like(o_today)
             try:
-                f = kit_fn(xq, xs, wq, ws, o, m, n, k)
+                f = kit_fn(xq, xs, wq, ws, scratch, m, n, k)
+                scratch.zero_()
                 f()
                 torch.cuda.synchronize()
-                outs["kitchen"], fns["kitchen"] = o, f
+                eq["kitchen"], fns["kitchen"] = bool(torch.equal(scratch, o_today)), f
             except Exception as exc:  # noqa: BLE001
                 row["kitchen_error"] = repr(exc)[:300]
-        row["equal"] = {nm: bool(torch.equal(o, o_today)) for nm, o in outs.items()}
+        row["equal"] = eq
         row["failed"] = failed
         # screen every arm once (1 round x 3 reps), then race the top 6 + today + kitchen interleaved
         screen = {}
@@ -202,15 +203,15 @@ def main() -> int:
             cfg = tuple(int(v) for v in nm.split(":")[1].split("x"))
             for gm in (2, 4, 16):
                 c2 = (cfg[0], cfg[1], cfg[2], gm, cfg[4], cfg[5])
-                o = torch.empty_like(o_today)
-                f = tile_fn(c2, xq, xs, wq, ws, o, m, n, k)
+                f = tile_fn(c2, xq, xs, wq, ws, scratch, m, n, k)
                 try:
+                    scratch.zero_()
                     f()
                     torch.cuda.synchronize()
                 except Exception:  # noqa: BLE001
                     continue
                 n2 = "tile:" + "x".join(map(str, c2))
-                row["equal"][n2] = bool(torch.equal(o, o_today))
+                row["equal"][n2] = bool(torch.equal(scratch, o_today))
                 finals[n2] = f
         row["final_ms"] = race(finals, a.rounds, a.reps)
         best = min((nm for nm in row["final_ms"] if nm.startswith("tile:") and row["equal"].get(nm)),
@@ -223,7 +224,7 @@ def main() -> int:
         row["compiled"], row["seconds"] = compiled, round(time.time() - t_shape, 1)
         obs["rows"].append(row)
         save()
-        del xq, wq, xs, ws, o_today, outs, fns, finals
+        del xq, wq, xs, ws, o_today, scratch, fns, finals
         torch.cuda.empty_cache()
     obs["seconds"] = round(time.time() - obs["t0"], 1)
     obs["ok"] = len(obs["rows"]) == len(SHAPES)
