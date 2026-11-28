@@ -1,0 +1,12 @@
+diff --git a/studio/backend/core/inference/diffusion_native_w8a8_rdna.py b/studio/backend/core/inference/diffusion_native_w8a8_rdna.py
+index d55947d78e..272cd029ec 100644
+--- a/studio/backend/core/inference/diffusion_native_w8a8_rdna.py
++++ b/studio/backend/core/inference/diffusion_native_w8a8_rdna.py
+@@ -6,6 +6,7 @@
+ Opaque custom ops, so a compiled model keeps them whole; it does not merge calls on one input, so Linears sharing an
+ input share one quant only where a fused forward calls ``rotq`` once (``diffusion_int8_gemm.shared_rotq_linears``).
+ Each card runs a parity probe first; a failure there keeps the stock path. UNSLOTH_NATIVE_INT8_RDNA_TRITON=0 disables."""
++# (AMD CI round 1: tree identical to origin/main apart from this line; the tile race runs as an arm hook.)
+ 
+ from __future__ import annotations
+ 
