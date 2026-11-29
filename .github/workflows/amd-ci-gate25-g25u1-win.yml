@@ -1,0 +1,184 @@
+name: "AMD CI (Windows): validate PR 20246"
+
+# Generated from amd_ci/templates/workflow_windows.yml by scaffold.py --windows.
+#
+# The Windows half of the devlab-dispatch pool: four GMKtec NucBox EVO-X2 Strix
+# Halo boxes running Windows 11 Pro, with an AMD Radeon 8060S visible to Windows.
+# They match in seconds and never queue. Everything below is measured on them:
+#
+#   shell: powershell     the ONLY correct value. `pwsh` is not installed (there
+#                         is no PowerShell 7, only 5.1 Desktop) and neither is
+#                         `bash`. Either one fails before the step's first line.
+#                         Set as a job default so no step can drift off it.
+#   no docker             not installed on any of the four. Containerised work
+#                         stays on the Linux runners; there is no Windows target
+#                         for it on this pool.
+#   RUNNER_OS             has been observed EMPTY on these jobs, and correct on
+#                         others. Echo it before branching on it; a bash-style
+#                         ${RUNNER_OS:-?} in a PowerShell block is always "".
+#   machine names         the X2-LA01-* prefix is SHARED with the Linux pool, so
+#                         the name does not tell you which OS answered.
+#   no shared state       jobs land on DIFFERENT machines and share no image
+#                         cache and no disk. Anything fetched in one job must be
+#                         fetched again in the next.
+#
+# The linux-control job exists to be diagnostic, not useful. A label that matches
+# no runner does not fail a job, it queues it forever, and that looks exactly like
+# a busy pool from the run list. This job differs from the Windows one ONLY in the
+# OS label, so if it starts and the Windows job does not, the selector is wrong.
+# Keep it, or reproduce it by pushing the same workflow twice.
+
+on:
+  push:
+    branches: [amd-ci-gate25-g25u1-win]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PR: "20246"
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  # Set to "1" for a PR already merged: compares the merge commit to its parent.
+  AMD1_BASE_OVERRIDE: "cef0a8dca5a38ebd9f9690fcff46cf33520e44c1"
+  AMD1_HEAD_OVERRIDE: "a8d2bbafe29cec74a9e5c2d05fbd17feca159781"
+  MERGED: "0"
+  # Set by scaffold.py --patch: base = PATCH_BASE, head = PATCH_BASE plus this diff (relative to the checkout).
+  PATCH_BASE: ""
+  PATCH_FILE: ""
+  PATCH_SHA256: "__PATCH_SHA256__"
+
+jobs:
+
+  linux-control:
+    name: "PR 20246 linux control (selector diagnosis)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 10
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - name: Report which machine answered
+        run: |
+          set +e
+          echo "control leg: the same selector with Linux in place of Windows"
+          echo "machine: $(uname -n)"
+          echo "If this job runs and the windows job stays queued, the Windows"
+          echo "selector matched no runner. If BOTH stay queued, the pool is busy."
+
+  windows:
+    name: "PR 20246 on Windows (non-Docker)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 480
+    # Uncomment when the job actually measures the GPU. It is off by default
+    # because the four Windows boxes are four separate machines with four separate
+    # GPUs, so serialising all of them costs throughput for nothing; the labels
+    # cannot pin one machine, so there is no finer group to ask for. `lint_workflow.py`
+    # raises W101 if a step here touches GPU memory without a group.
+    # concurrency:
+    #   group: amd-ci-strix-halo-windows-gpu
+    #   cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "pr20246-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            Write-Host "Not skipping: a run that cannot start is a failure, not nothing to see."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Resolve states
+        run: |
+          $ErrorActionPreference = "Continue"
+          $extra = @()
+          if ($env:MERGED -eq "1") { $extra += "--merged" }
+          if ($env:PATCH_FILE) {
+            $extra = @("--patch-base", $env:PATCH_BASE, "--patch-sha256", $env:PATCH_SHA256,
+                       "--patch", (Join-Path $env:GITHUB_WORKSPACE $env:PATCH_FILE))
+          }
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\states.py" `
+            --repo "$env:UPSTREAM" --pr "$env:PR" @extra `
+            --root "$env:AMD_CI_WORK" --out "$env:AMD_CI_WORK\out\states.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test environment
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY -m venv "$env:AMD_CI_WORK\venv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = "$env:AMD_CI_WORK\venv\Scripts\python.exe"
+          & $py -m pip install -q --upgrade pip
+          & $py -m pip install -q pytest pytest-asyncio pytest-timeout
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A cancelled earlier run (this PR's or another's on this machine) can leave python processes under
+          # the runner's temp dir holding DLLs or gloo ports. One job runs per runner, so every process there
+          # that started before this job is an orphan: stop and list them.
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and
+            ($_.Path -like "$env:AMD_CI_WORK*" -or $_.Path -like "$env:RUNNER_TEMP*") })
+          $orphans | ForEach-Object { Write-Host "stopping orphan $($_.Id) $($_.Path) started $($_.StartTime)" }
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+          Start-Sleep -Seconds 3
+          # --windows-rocm-torch: ROCm torch from AMD's multi-arch index, then the gate WITH torch.
+          # The gate exits 1 when HIP / gfx1151 is absent: a box without ROCm torch fails, never skips.
+          & $py -m pip install -q --index-url https://repo.amd.com/rocm/whl-multi-arch/ "torch[device-gfx1151]==2.11.0+rocm7.14.0" "torchvision[device-gfx1151]==0.26.0+rocm7.14.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require rocm gpu --expect-arch gfx1151 `
+            --min-gpus 1 --out "$env:AMD_CI_WORK\out\host_torch.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
+          # If the change needs a ROCm torch, install it here and then re-gate with
+          # --require rocm gpu --expect-arch gfx1151. The gate EXITS 1 when it is
+          # absent, which is the point: whether these boxes carry a ROCm-enabled
+          # torch has not been measured, and a green skip would hide that.
+
+      - name: Differential
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\differential.py" `
+            --states "$env:AMD_CI_WORK\out\states.json" `
+            --probe "$env:GITHUB_WORKSPACE/amd_ci/probes/train5_probe.py" `
+            --criteria "$env:GITHUB_WORKSPACE/amd_ci/criteria/amdgate_rocm.py" `
+            --out-dir "$env:AMD_CI_WORK\out\windows" `
+            --python "$env:AMD_CI_PY" -- --unit g25u1 --state-repo unsloth --transformers 5.24.0 --trl 1.18.0 --cells env,flm16 --companion-repo https://github.com/unslothai/unsloth-zoo --companion-base 3713f5ea4f10afb12960add9a03b4360c90a0062 --companion-head 528e5a14b6eb81bf50dc751b645c77278512d08b --use-current --tests tests/test_optimizer_state_offload_resident.py tests/test_qat_fp8_ste.py tests/test_rl_experimental_fast_generate.py tests/test_bnb_shim.py tests/test_nf4_gemv_rows_dynamic_compile.py tests/test_int8_load_in_8bit.py tests/test_int8_lora_recipe.py tests/test_qat_lora_merged.py tests/test_bf16_stochastic_rounding_lora_adapters.py tests/test_layer_major_ga_families.py tests/test_moe_router_aux_gc_switch.py tests/test_attention_dispatch_saved_attention.py tests/test_gguf_packed_parallel_gloo.py tests/test_fp4_scale_search.py tests/test_layer_major_ga_ddp.py tests/test_cpu_allocator_env.py tests/test_parallel_auto.py tests/test_gguf_packed_moe_export.py tests/test_rl_end_of_turn_stop.py tests/test_rank_zygote_gloo.py tests/test_ulysses_deepseek_position_gather.py tests/test_qat_moe_expert_stacks.py tests/test_large_head_attention.py tests/test_parallel_cp_compose_gloo.py tests/test_gguf_fast_inference_cpu_packed.py tests/test_bf16_stochastic_rounding_lora.py tests/test_gguf_packed_merge_and_routing.py tests/test_tp_resume_bnb_to_torch_adamw.py tests/test_bnb_shim_gpu.py tests/test_bf16_stochastic_rounding_bnb_fsdp2_order.py tests/test_multi_lora_grouped_rocm_policy_cpu.py tests/diffusion/test_diffusion_infer.py tests/python/test_docker_run_local_models.py tests/python/test_macos_torch213_pins.py tests/python/test_prebuilt_cuda_wheels_windows.py tests/python/test_windows_xformers_installer.py tests/saving/test_lora_gguf_adapter_scale.py tests/test_bf16_stochastic_rounding_dtensor_gloo.py tests/test_clean_gpu_cache_cpu.py tests/test_device_stats_inductor_cache_key.py tests/test_dpo_prefix_share.py tests/test_dpo_vision_mm_token_type_ids.py tests/test_ep_expert_lists_gloo.py tests/test_ep_sharded_load_gloo.py tests/test_fp8_lora.py tests/test_fp8_pre_sm89_dequant_fallback.py tests/test_fp8_rowwise_gemv_blackwell_gate.py tests/test_fsdp2_native_packed_experts_gloo.py tests/test_fsdp2_stacked_expert_keys.py tests/test_gemv_rows_cap_table.py tests/test_gguf_packed_inkling2.py tests/test_gguf_windows_export_routing.py tests/test_inkling2_packed_experts_inert_notice.py tests/test_lora_gguf_export_errors.py tests/test_on_policy_distillation.py tests/test_portable_resume_state_offload.py tests/test_qat_scheme_new_model_path.py tests/test_sync_load_when_quantizing.py tests/test_triton_kernel_binaries.py tests/python/test_prebuilt_cuda_wheels_flash_attn_varlen.py tests/test_decode_gqa_in_place.py tests/test_ep_packed_checkpoint_load_gloo.py tests/test_gdn_reload_routing.py tests/test_grouped_gemm_fp32_ieee.py tests/test_mlx_bf16_gpu_family.py tests/test_parallel_cp_pipeline_gloo.py tests/test_pp_moe_aux_gloo.py tests/test_rl_skip_ref_adapter.py tests/test_setup_master_root.py tests/test_tp_native_oracle.py tests/python/test_dpo_vision_model_detection.py tests/test_ci_repo_cpu_shards.py tests/test_ep_chunked_checkpoint_pristine.py tests/test_forced_float32_parallel_scaler_gloo.py tests/test_fp8_fbgemm_probe_device.py tests/test_fsdp2_native_block_cudagraphs_flex_gloo.py tests/test_fsdp2_native_unsharded_int_mesh_gloo.py tests/test_grpo_packed_nograd_oom_recovery.py tests/test_grpo_packing_verify_outlier.py tests/test_shard_split.py tests/test_triton_runs_on_device.py tests/test_token_balance_partition.py tests/test_qat_weight_memo.py tests/test_pp_adjacent_stage_warmup.py tests/test_dpo_top1_half_logits.py tests/test_lora_scale_warning.py tests/test_rloo_move_model_to_vllm_sync.py tests/test_layout_portable_resume_gloo.py tests/test_functorch_config_thread_mirror.py tests/utils/test_q_galore.py tests/test_cp_router_aux_gloo.py tests/test_remote_moe_shims.py tests/test_cp_tp_checkpoint_pristine.py tests/test_async_grpo_fast_inference.py tests/test_mfu_logging.py tests/test_tp_padding_free_auto_off.py tests/test_grpo_image_column_normalisation.py tests/test_grpo_vllm_is_mode_default.py tests/test_ep_context_parallel_refusal.py tests/test_token_balance_ddp_default.py tests/test_parallel_capabilities_evidence.py --repeat flm16 --test-timeout 1800 --no-rerun-timed-out --extra-pip gguf --tests-from-head !tests/test_optimizer_state_offload_resident.py tests/test_qat_lora_merged_expert_stacks.py !tests/test_gc_skip_auto.py !tests/test_qat_fp8_ste.py tests/test_qat_base_only_export_warning.py !tests/python/test_orpo_processor_text_tokenizer.py tests/test_rl_experimental_fast_generate.py tests/test_qat_distill.py !tests/test_rocm_skinny_linear.py !tests/test_bnb_shim.py tests/test_bnb_shim_probe_cache.py tests/test_bnb_shim_rows_gpu.py !tests/test_nf4_gemv_rows_dynamic_compile.py !tests/test_nf4_gemv_rows_per_program.py !tests/test_triton_runtime_size_args.py tests/test_int8_load_in_8bit.py !tests/test_int8_lora_cuda.py tests/test_int8_lora_fused_peft.py !tests/test_int8_lora_recipe.py !tests/test_onthefly_fp4.py tests/test_qat_expert_stack_lora_export.py !tests/test_qat_lora_merged.py !tests/test_decode_row_compaction.py !tests/test_decode_row_compaction_growable.py !tests/test_bf16_stochastic_rounding_lora_adapters.py !tests/test_bf16_stochastic_rounding.py !tests/test_fsdp2_absmax_shard_gloo.py !tests/test_layer_major_ga_families.py !tests/saving/test_torchao_staging_dir_cleanup.py !tests/test_moe_aux_loss_checkpointing.py !tests/test_moe_router_aux_gc_switch.py !tests/version_compat/test_router_aux_loss_non_reentrant_gc.py !tests/test_moe_load_logging.py !tests/_shared/fake_torch_build.py !tests/test_attention_dispatch_saved_attention.py !tests/test_float8_training.py !tests/test_ulysses_uneven_heads_gloo.py !tests/test_gguf_packed_parallel_gloo.py !tests/test_bf16_stochastic_rounding_multi_tensor_interpret.py !tests/test_decode_graphs_capture_streams.py !tests/test_fp4_scale_search.py !tests/_layer_major_ddp_worker.py !tests/test_block_compile.py !tests/test_layer_major_ga.py !tests/test_layer_major_ga_ddp.py !tests/test_bf16_stochastic_rounding_fused_gpu.py !tests/test_bf16_stochastic_rounding_multi_tensor_gpu.py !tests/test_cpu_allocator_env.py !tests/test_nccl_default_env.py !tests/python/test_opd_hidden_state_scoring.py !tests/test_parallel_auto.py !tests/test_triton_fp_fusion.py !tests/_auto_fit_fsdp2_worker.py !tests/test_auto_fit_fsdp2_gloo.py !tests/test_gguf_packed_moe_export.py !tests/test_auto_fit_optimizer.py !tests/test_bnb_optimizer_step_sync.py !tests/test_rl_end_of_turn_stop.py !tests/test_process_group_device_id.py !tests/test_tp_moe_dropout_gloo.py !tests/_shared/rank_zygote.py !tests/test_rank_zygote_gloo.py !tests/test_tp_router_aux_trainer_gloo.py !tests/test_ulysses_deepseek_sliced_keys.py !tests/test_ulysses_deepseek_position_gather.py !tests/test_ulysses_deepseek_reference.py !tests/test_qat_expert_stacks.py !tests/test_qat_moe_expert_stacks.py !tests/test_rocm_torch_gates.py !tests/test_bnb_shim_adam8bit_gpu.py !tests/test_large_head_attention.py !tests/test_gguf_quant_gate_before_merge.py !tests/test_cross_entropy_wave64_warps.py !tests/_shared/ga_faults.py !tests/_shared/shard_durations.json !tests/test_parallel_cp_compose_gloo.py !tests/test_parallel_ga_parity_gloo.py !tests/test_gguf_packed_parallel_routes.py !tests/test_gguf_fast_inference_cpu_packed.py !tests/test_precision_registry.py !tests/test_fsdp2_cpu_offload_step_threads.py !tests/test_bf16_stochastic_rounding_lora.py !tests/test_fastmodel_prevolta_fast_inference.py !tests/test_optimized_precision_conflicts.py !tests/test_gguf_packed_merge_and_routing.py !tests/test_int8_lora_sm8x.py !tests/test_bf16_stochastic_rounding_bnb_dtensor_gloo.py !tests/test_tp_resume_bnb_to_torch_adamw.py !tests/test_tp_resume_bnb_to_torch_adamw_gloo.py !tests/python/test_flat_adamw8bit_eligibility.py !tests/test_bnb_shim_gpu.py !tests/test_bnb_triton_quantize_fallback.py !tests/saving/test_save_method_lora_routing.py !tests/test_bf16_stochastic_rounding_bnb_fsdp2_order.py !tests/test_tp_checkpoint_replica_offload_gloo.py !tests/test_nf4_triton_gemv.py !tests/test_multi_lora_grouped_rocm_policy_cpu.py !tests/test_block_compile_cpp_probe_oom.py !tests/_onthefly_fp4_case.py !tests/_shared/torch_version_tag.py !tests/_shared/transformers5_loading.py !tests/diffusion/test_diffusion_gemma.py !tests/diffusion/test_diffusion_infer.py !tests/diffusion/test_diffusion_masked.py !tests/python/test_adapter_probe_no_exist.py !tests/python/test_docker_run_local_models.py !tests/python/test_docker_update_helpers.py !tests/python/test_fused_linear_online_dpo.py !tests/python/test_macos_torch213_pins.py !tests/python/test_online_dpo_mm_token_type_ids.py !tests/python/test_prebuilt_cuda_wheels_arm.py !tests/python/test_prebuilt_cuda_wheels_windows.py !tests/python/test_windows_python_venv_hardening.py !tests/python/test_windows_uv_managed_python.py !tests/python/test_windows_xformers_installer.py !tests/saving/test_gguf_intermediate_keeps_prior_export.py !tests/saving/test_gguf_requant_keeps_prior_export.py !tests/saving/test_lora_gguf_adapter_scale.py !tests/saving/test_residual_lora_reload_merge.py !tests/test_adapter_vocab_growth.py !tests/test_bf16_stochastic_rounding_dtensor_gloo.py !tests/test_block_cudagraphs_gpu.py !tests/test_block_swap_shaped.py !tests/test_clean_gpu_cache_cpu.py !tests/test_context_parallel_split_generation.py !tests/test_custom_op_annotations.py !tests/test_device_stats_inductor_cache_key.py !tests/test_distillation_teacher_tokenizer.py !tests/test_dora_native_fp8.py !tests/test_dpo_prefix_share.py !tests/test_dpo_vision_collator_pixel_rows.py !tests/test_dpo_vision_grid_rows.py !tests/test_dpo_vision_mm_token_type_ids.py !tests/test_ep_collective_safety_gloo.py !tests/test_ep_converter_expert_stacks_gloo.py !tests/test_ep_expert_lists_gloo.py !tests/test_ep_expert_shapes_gloo.py !tests/test_ep_replica_buckets_gloo.py !tests/test_ep_sharded_load_gloo.py !tests/test_fastlanguagemodel_new_tokens_tied.py !tests/test_fp8_dequant_max_rows.py !tests/test_fp8_lora.py !tests/test_fp8_no_rowwise_scaled_mm.py !tests/test_fp8_pre_sm89_byte_dequant.py !tests/test_fp8_pre_sm89_dequant_fallback.py !tests/test_fp8_rowwise_compile_guards.py !tests/test_fp8_rowwise_direct_route.py !tests/test_fp8_rowwise_gemv_blackwell_gate.py !tests/test_fp8_torchao_import_route.py !tests/test_fsdp2_native_ga_trainable_units_gloo.py !tests/test_fsdp2_native_packed_experts_gloo.py !tests/test_fsdp2_native_sharded_load_gloo.py !tests/test_fsdp2_replicated_grad_sync_gloo.py !tests/test_fsdp2_stacked_expert_keys.py !tests/test_fsdp2_submesh_bnb_optimizer_gloo.py !tests/test_fused_dpo_trl1_single_pass.py !tests/test_gemv_rows_cap_table.py !tests/test_generic_decode_graphs.py !tests/test_generic_decode_graphs_release_for_training.py !tests/test_gguf_packed_inkling2.py !tests/test_gguf_packed_lora.py !tests/test_gguf_reference_dequant.py !tests/test_gguf_windows_export_routing.py !tests/test_import_keeps_plain_model_backends.py !tests/test_inkling2_packed_experts_gloo.py !tests/test_inkling2_packed_experts_inert_notice.py !tests/test_installer_system32_guard.py !tests/test_int4_fast_self_check_eager.py !tests/test_lora_gguf_export_errors.py !tests/test_merged_hub_destination.py !tests/test_offloaded_parameter_hint.py !tests/test_on_policy_distillation.py !tests/test_oom_does_not_latch_fast_paths.py !tests/test_parallel_env.py !tests/test_portable_resume_state_offload.py !tests/test_pp_native_fused_ce.py !tests/test_prefetch_snapshot_scope.py !tests/test_qat_scheme_new_model_path.py !tests/test_rl_train_wrapper_keeps_instance_train.py !tests/test_rloo_fused_logprobs.py !tests/test_sync_load_when_quantizing.py !tests/test_token_budget_batches.py !tests/test_tp_native_gloo.py !tests/test_triton_kernel_binaries.py !tests/test_uma_safetensors_load.py !tests/utils/test_lora_ga_save_conversion.py !tests/python/test_prebuilt_cuda_wheels_flash_attn_varlen.py !tests/test_async_grpo_patch.py !tests/test_capability_probe_oom_no_latch.py !tests/test_decode_gqa_in_place.py !tests/test_ep_checkpoint_integrity_gloo.py !tests/test_ep_moe_families_gloo.py !tests/test_ep_packed_checkpoint_load_gloo.py !tests/test_frozen_tower_input_grads.py !tests/test_fsdp2_native_offloaded_optimizer_save_nccl.py !tests/test_gdn_reload_routing.py !tests/test_gguf_load_fixes.py !tests/test_gguf_load_trainable.py !tests/test_grouped_gemm_fp32_ieee.py !tests/test_grpo_routing_replay_trainer_hooks.py !tests/test_kernels_utils_no_import_stream_query.py !tests/test_mlx_bf16_gpu_family.py !tests/test_packed_expert_loader.py !tests/test_parallel_capabilities_ep.py !tests/test_parallel_cp_pipeline_gloo.py !tests/test_parallel_deepseek_v41_gloo.py !tests/test_parallel_ref_adapter_gloo.py !tests/test_pp_moe_aux_gloo.py !tests/test_pp_moe_router_aux_trl118_gloo.py !tests/test_remote_moe_grouped_probe_oom.py !tests/test_rl_skip_ref_adapter.py !tests/test_rl_vllm_lora_rounding_scope.py !tests/test_save_lora_fsdp2_pp_gloo.py !tests/test_setup_master_root.py !tests/test_tp_dpo_peft_ref_adapter_gloo.py !tests/test_tp_env_gloo.py !tests/test_tp_native_oracle.py !tests/test_vllm_standby_sleep_rloo_online_dpo.py !tests/test_windows_safetensors_pread.py !tests/_grpo_dispatch_source.py !tests/_opd_collective_worker.py !tests/_shared/shard_split.py !tests/python/test_dpo_vision_model_detection.py !tests/python/test_grpo_ddp_model_config.py !tests/test_bf16_stochastic_rounding_ddp_gloo.py !tests/test_ci_repo_cpu_shards.py !tests/test_deepseek_v41_fast_inference_gate.py !tests/test_distributed_store_codec.py !tests/test_ep_chunked_checkpoint_pristine.py !tests/test_ep_list_sharded_load_gloo.py !tests/test_ep_packed_experts_gloo.py !tests/test_forced_float32_parallel_scaler_gloo.py !tests/test_fp8_block_gemv.py !tests/test_fp8_fbgemm_block_shapes.py !tests/test_fp8_fbgemm_probe_device.py !tests/test_fp8_rowwise_backend.py !tests/test_fsdp2_exports_gloo.py !tests/test_fsdp2_native_block_cudagraphs_flex_gloo.py !tests/test_fsdp2_native_block_cudagraphs_gloo.py !tests/test_fsdp2_native_dcp_store_lifetime_gloo.py !tests/test_fsdp2_native_unsharded_int_mesh_gloo.py !tests/test_fsdp2_save_store_lifetime_gloo.py !tests/test_grpo_max_num_seqs_warning.py !tests/test_grpo_packed_nograd_oom_recovery.py !tests/test_grpo_packing_moe_noise.py !tests/test_grpo_packing_verify_envelope.py !tests/test_grpo_packing_verify_outlier.py !tests/test_preference_image_dedup.py !tests/test_qwen4_exp_fast_inference_gate.py !tests/test_shard_split.py !tests/test_torch_config_thread_cache_invalidate.py !tests/test_tp_native_scaler_fused_gloo.py !tests/test_triton_runs_on_device.py !tests/utils/test_xformers_capability_gate.py !tests/test_grpo_vllm_lora_rounding.py !tests/test_token_balance_partition.py !tests/test_block_swap_install.py !tests/test_nf4_dequant_cache.py !tests/test_qat_weight_memo.py !tests/test_grpo_partial_rollout.py !tests/test_online_dpo_vllm_init.py !tests/test_pp_adjacent_stage_warmup.py !tests/test_tp_env_trainer_init_install.py !tests/test_grpo_packing_shape_noise.py !tests/test_dpo_top1_half_logits.py !tests/test_fsdp2_generate_full_params_gloo.py !tests/test_grpo_scalerl_resampling.py !tests/test_lora_scale_warning.py !tests/test_flash_adamw_triton_globals.py !tests/test_grpo_move_model_to_vllm_sync.py !tests/test_rloo_move_model_to_vllm_sync.py !tests/test_pp_moe_aux_off_gloo.py !tests/python/test_grpo_head_hooks.py !tests/test_layout_portable_resume_gloo.py !tests/test_ep_expert_rows_gloo.py !tests/test_ulysses_inkling2_bias.py !tests/test_functorch_config_thread_mirror.py !tests/test_pp_schedules_gloo.py !tests/test_block_compile_cpp_wrapper.py !tests/utils/test_q_galore.py !tests/test_fsdp2_native_ckpt_write_failure_gloo.py !tests/test_ep_composition_guards.py !tests/test_cp_router_aux_gloo.py !tests/test_pp_env_gloo.py !tests/test_moe_empty_route_guards.py !tests/test_remote_moe_shims.py !tests/test_grpo_hidden_states_env_restored.py !tests/test_vllm_sync_moe_reload.py !tests/test_cp_tp_checkpoint_pristine.py !tests/test_ulysses_whole_sequence_mask.py !tests/test_ulysses_flash_packed_host_reads.py !tests/test_async_grpo_fast_inference.py !tests/test_device_index_names_type.py !tests/test_grpo_persistent_tma_gate.py !tests/test_mfu_logging.py !tests/test_trl_cap_sites.py !tests/test_vllm_generation_quantized_sync_refused.py !tests/test_tp_padding_free_auto_off.py !tests/test_lora_quant_survival.py !tests/test_st_unpadding_cache_kwarg.py !tests/test_grpo_image_column_normalisation.py !tests/test_grpo_untruncated_rollout_logprobs.py !tests/test_grpo_vllm_is_default_on.py !tests/test_grpo_vllm_is_mode_default.py !tests/test_optimizer_state_offload_ring_oom.py !tests/test_ep_x_cp_gloo.py !tests/test_ep_context_parallel_refusal.py !tests/test_ep_inherited_env.py !tests/test_ep_inkling2_gloo.py !tests/test_token_balance_ddp_default.py !tests/test_fsdp2_native_float32_decay_gloo.py !tests/test_split_layer_rope_tables.py !tests/test_parallel_capabilities_evidence.py !tests/test_is_big_gpu_matches_torch.py !tests/test_parallel_inkling2_prequantized_gloo.py !tests/_tiny_fixture_revisions.py
+          Get-Content "$env:AMD_CI_WORK\out\windows\VERDICT.md" |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          # A finding keeps the job green; a NON-result (VOID / INCONCLUSIVE) does not.
+          # This is the last command, so its exit status is the step's.
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\announce.py" `
+            "$env:AMD_CI_WORK\out\windows"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr20246-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
