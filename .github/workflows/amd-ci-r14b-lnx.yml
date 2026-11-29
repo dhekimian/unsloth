@@ -1,0 +1,112 @@
+name: "AMD CI r14b: RDNA INT8 GEMM RACE_TILES vs today + 128x128x128 spill variants (gfx1151)"
+
+# r14b item 1. Measurement only: no secret is referenced and nothing is downloaded from Hugging Face.
+# Studio main is installed with its own install.sh; the probe drives Studio's unchanged _launch_tile / _race on the
+# Qwen-Image-2.1, MiniMax-H3-Image and FLUX.3 klein INT8 GEMM shapes, 3 fresh processes.
+
+on:
+  push:
+    branches: [amd-ci-r14b-lnx]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  BASE_SHA: "d62566e387b2f1b68547342e82ac2f20a219c046"
+
+jobs:
+
+  gpu:
+    name: "race tiles ISA + microbench + race (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 200
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r14b-lnx"
+
+      - name: Hardware gate
+        run: |
+          set -euo pipefail
+          python3 amd_ci/lib/gate.py --no-torch --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 \
+            --out "$AMD_CI_WORK/out/host.json" || \
+          echo "note: gate ran before the venv exists; re-gated after install below"
+
+      - name: Studio main checkout
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none "$UPSTREAM" "$AMD_CI_WORK/repo"
+          git -C "$AMD_CI_WORK/repo" worktree add -q --detach "$AMD_CI_WORK/states/head" "$BASE_SHA"
+          git -C "$AMD_CI_WORK/states/head" log -1 --format='%H %s'
+
+      - name: Environment and real gate
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          cd "$AMD_CI_WORK/states/head"
+          export UNSLOTH_STUDIO_HOME="$AMD_CI_WORK/studio"
+          echo "UNSLOTH_STUDIO_HOME=$UNSLOTH_STUDIO_HOME" >> "$GITHUB_ENV"
+          export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
+          set +e
+          bash install.sh --local 2>&1 | tail -15
+          rc=${PIPESTATUS[0]}
+          set -e
+          [ "$rc" -eq 0 ] || exit "$rc"
+          V=""
+          for c in "$UNSLOTH_STUDIO_HOME"/unsloth_studio "$UNSLOTH_STUDIO_HOME"/.venv_t5_*; do
+            [ -x "$c/bin/python" ] && { V="$c"; break; }
+          done
+          [ -n "$V" ] || { echo "FATAL: no Studio venv"; exit 1; }
+          echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 --out "$AMD_CI_WORK/out/host.json"
+
+      - name: Probe, 3 fresh processes (ISA from the first)
+        timeout-minutes: 110
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/racetile"
+          cd "$AMD_CI_WORK"
+          for rep in 1 2 3; do
+            ISA=""
+            [ "$rep" = 1 ] && ISA="--isa-dir $AMD_CI_WORK/out/racetile/isa"
+            export TRITON_CACHE_DIR="$AMD_CI_WORK/triton_cache_$rep"
+            timeout 2400 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/racetile/racetile_probe.py" \
+              --backend "$AMD_CI_WORK/states/head/studio/backend" \
+              --out "$AMD_CI_WORK/out/racetile/rep$rep.json" $ISA > "$AMD_CI_WORK/out/racetile/rep$rep.log" 2>&1
+            echo "rep $rep rc=$?"
+            tail -3 "$AMD_CI_WORK/out/racetile/rep$rep.log"
+          done
+          ls -la "$AMD_CI_WORK/out/racetile" "$AMD_CI_WORK/out/racetile/isa"
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r14b-lnx
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
