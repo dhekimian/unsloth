@@ -228,7 +228,7 @@ def main() -> int:
         dump()
         replay = {"PYTORCH_TUNABLEOP_ENABLED": "1", "PYTORCH_TUNABLEOP_TUNING": "0",
                   # %d: torch inserts the device ordinal into a name without it, so name it explicitly
-                  "PYTORCH_TUNABLEOP_FILENAME": str(ms / "tuned%d.csv")}
+                  "PYTORCH_TUNABLEOP_FILENAME": str(ms / "tuned%d.csv"), "D15P1_TABLE": str(tuned)}
         # bench (no TunableOp env: the Python switch decides per arm)
         M["bench"] = run(f"{short}_bench", ["bench", "--untuned", str(untuned), "--results", str(tuned),
                                             "--max-sigs", str(args.max_sigs)], {}, ms / "run_bench", 1800,
@@ -265,9 +265,7 @@ def main() -> int:
         for i, arm in enumerate(order):
             env = dict(uc)
             if arm == "tuned":
-                env.update(replay)
-                env.update({"PYTORCH_TUNABLEOP_RECORD_UNTUNED": "1",
-                            "PYTORCH_TUNABLEOP_UNTUNED_FILENAME": str(ms / f"miss_t{i}_.csv")})
+                env.update(replay)  # no RECORD_UNTUNED in timed runs: misses are counted in prof_tuned
             r = run(f"{short}_time{i}_{arm}", cell + ["--mode", "time", "--warmup", str(args.warmup), "--steps",
                                                       str(args.steps), "--grads-ref", str(ref)], env, ms / f"run_t{i}", 1800)
             r["arm"] = arm

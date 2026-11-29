@@ -66,6 +66,16 @@ def main():
     res["blas_env"] = {k: os.environ.get(k) for k in ("TORCH_BLAS_PREFER_HIPBLASLT", "TORCH_BLAS_PREFER_CUBLASLT",
                                                       "DISABLE_ADDMM_HIP_LT", "UNSLOTH_ROCM_PREFER_ROCBLAS")}
     tun = torch.cuda.tunable
+    table = os.environ.get("D15P1_TABLE")
+    if table:
+        # Explicit read: torch's lazy load of PYTORCH_TUNABLEOP_FILENAME did not populate the results (smoke run 2,
+        # n_results 0 with the env set), so the tuned arm loads the table itself, read-only, tuning off.
+        tun.enable(True)
+        tun.tuning_enable(False)
+        res["table_read"] = tun.read_file(table)
+        res["table_loaded"] = len(list(tun.get_results() or ()))
+        if not res["table_loaded"]:
+            raise RuntimeError(f"tuned table {table} loaded 0 results")
     res["stage"] = "load"
     dump()
     model, tok = FastLanguageModel.from_pretrained(args.model, max_seq_length = args.seq, dtype = torch.bfloat16,

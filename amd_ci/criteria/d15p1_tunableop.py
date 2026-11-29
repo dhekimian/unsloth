@@ -53,8 +53,11 @@ def gates(obs):
         ok = bool(eng) and all((r.get("tunable") or {}).get("enabled") and not (r.get("tunable") or {}).get("tuning")
                                and (r.get("tunable") or {}).get("n_results", 0) > 0 for r in eng)
         out.append((f"{name}: tuned arm engaged (TunableOp on, tuning off, table loaded)", ok,
-                    "; ".join(f"n_results={(r.get('tunable') or {}).get('n_results')} missed={len(r.get('missed_sigs') or [])}"
-                              for r in eng)))
+                    "; ".join(f"n_results={(r.get('tunable') or {}).get('n_results')}" for r in eng)))
+        pt = M.get("prof_tuned") or {}
+        bf16_miss = [x for x in pt.get("missed_sigs") or [] if "_BFloat16_" in x]
+        out.append((f"{name}: no bf16 training GEMM missed the table (prof_tuned)", (pt.get("tunable") or {}).get("n_results", 0) > 0
+                    and not bf16_miss, f"{len(bf16_miss)} bf16 missed, {len(pt.get('missed_sigs') or [])} total"))
         bas = [r for r in t if r.get("arm") == "base"]
         out.append((f"{name}: default arm without TunableOp", bool(bas) and not any((r.get("tunable") or {}).get("enabled") for r in bas),
                     str([(r.get("tunable") or {}).get("enabled") for r in bas])))
