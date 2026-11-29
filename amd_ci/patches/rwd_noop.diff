@@ -1,0 +1,7 @@
+diff --git a/studio/backend/rwd_noop.txt b/studio/backend/rwd_noop.txt
+new file mode 100644
+index 0000000000..8b13789179
+--- /dev/null
++++ b/studio/backend/rwd_noop.txt
+@@ -0,0 +1 @@
++no-op marker: head = base for a measurement-only run
