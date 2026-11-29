@@ -1,0 +1,164 @@
+diff --git a/studio/backend/main.py b/studio/backend/main.py
+index db4ebf395c..4fda489e7b 100644
+--- a/studio/backend/main.py
++++ b/studio/backend/main.py
+@@ -46,6 +46,15 @@ try:
+ except Exception:
+     pass
+ 
++# Windows ROCm: AMD_SERIALIZE_COPY=3 before HIP initialises (one seed rendered different images call to call).
++try:
++    from utils.rocm_pal_env import (
++        apply_windows_rocm_copy_serialize_default as _apply_windows_rocm_copy_serialize_default,
++    )
++    _apply_windows_rocm_copy_serialize_default()
++except Exception:
++    pass
++
+ # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
+ from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
+ 
+diff --git a/studio/backend/tests/test_windows_rocm_serialize_copy.py b/studio/backend/tests/test_windows_rocm_serialize_copy.py
+new file mode 100644
+index 0000000000..e8a8650c49
+--- /dev/null
++++ b/studio/backend/tests/test_windows_rocm_serialize_copy.py
+@@ -0,0 +1,78 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
++
++"""AMD_SERIALIZE_COPY=3 default for Windows ROCm processes (same seed, same image). CPU only, no torch import."""
++
++from __future__ import annotations
++
++import ast
++from pathlib import Path
++
++import pytest
++
++from utils import desktop_shell_env as dse
++from utils.rocm_pal_env import AMD_SERIALIZE_COPY_ENV, apply_windows_rocm_copy_serialize_default
++
++ROCM = lambda: "2.11.0+rocm7.14.0"  # noqa: E731
++CUDA = lambda: "2.11.0+cu128"  # noqa: E731
++
++
++@pytest.mark.parametrize(
++    "platform, version, expected",
++    [
++        ("win32", ROCM, "3"),
++        ("win32", lambda: "2.11.0+ROCm7.13.0", "3"),
++        ("win32", CUDA, None),
++        ("win32", lambda: "2.11.0", None),
++        ("win32", lambda: None, None),
++        ("linux", ROCM, None),
++        ("linux", CUDA, None),
++        ("darwin", ROCM, None),
++    ],
++)
++def test_default_only_for_windows_rocm(platform, version, expected):
++    env: dict = {}
++    name = apply_windows_rocm_copy_serialize_default(env, platform = platform, torch_version = version)
++    assert env.get(AMD_SERIALIZE_COPY_ENV) == expected
++    assert name == (AMD_SERIALIZE_COPY_ENV if expected else None)
++
++
++@pytest.mark.parametrize("value", ["0", "1", "3", ""])
++def test_explicit_value_wins(value):
++    env = {AMD_SERIALIZE_COPY_ENV: value}
++    assert apply_windows_rocm_copy_serialize_default(env, platform = "win32", torch_version = ROCM) is None
++    assert env == {AMD_SERIALIZE_COPY_ENV: value}
++
++
++def test_never_raises():
++    def boom():
++        raise RuntimeError("metadata broken")
++
++    env: dict = {}
++    assert apply_windows_rocm_copy_serialize_default(env, platform = "win32", torch_version = boom) is None
++    assert env == {}
++
++
++def test_shell_override_is_preserved():
++    assert AMD_SERIALIZE_COPY_ENV in dse.ROCM_SHELL_ENV_ALLOWLIST
++
++
++def test_main_applies_it_before_torch():
++    """main.py calls the helper at module scope, before its first torch import (children inherit os.environ)."""
++    src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding = "utf-8")
++    tree = ast.parse(src)
++    call_line = torch_line = None
++    for node in ast.walk(tree):
++        if (
++            isinstance(node, ast.Call)
++            and getattr(node.func, "id", "") == "_apply_windows_rocm_copy_serialize_default"
++        ):
++            call_line = node.lineno if call_line is None else min(call_line, node.lineno)
++        if isinstance(node, (ast.Import, ast.ImportFrom)):
++            names = [a.name for a in node.names] + (
++                [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
++            )
++            if any(n == "torch" or n.startswith("torch.") for n in names):
++                torch_line = node.lineno if torch_line is None else min(torch_line, node.lineno)
++    assert call_line is not None
++    assert torch_line is None or call_line < torch_line
+diff --git a/studio/backend/utils/desktop_shell_env.py b/studio/backend/utils/desktop_shell_env.py
+index d7dca2bfa5..7681e0e9c7 100644
+--- a/studio/backend/utils/desktop_shell_env.py
++++ b/studio/backend/utils/desktop_shell_env.py
+@@ -54,6 +54,8 @@ ROCM_SHELL_ENV_ALLOWLIST: tuple[str, ...] = (
+     "HSA_XNACK",
+     "HSA_FORCE_FINE_GRAIN_PCIE",
+     "AMD_SERIALIZE_KERNEL",
++    # Windows ROCm: main.py defaults it to 3; a shell value (including 0) wins.
++    "AMD_SERIALIZE_COPY",
+     "GPU_MAX_HW_QUEUES",
+ )
+ # Not HSA_TOOLS_LIB: HSA dlopens it, so it loads a library rather than tuning one.
+diff --git a/studio/backend/utils/rocm_pal_env.py b/studio/backend/utils/rocm_pal_env.py
+index 2a1b1c93a9..3d00c5ecae 100644
+--- a/studio/backend/utils/rocm_pal_env.py
++++ b/studio/backend/utils/rocm_pal_env.py
+@@ -22,6 +22,9 @@ import sys
+ from typing import Callable, MutableMapping, Optional
+ 
+ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
++# HIP runtime flag: 3 waits for each copy before and after it is enqueued, so no copy overlaps the kernels around it.
++AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
++AMD_SERIALIZE_COPY_DEFAULT = "3"
+ 
+ 
+ def _installed_torch_version() -> Optional[str]:
+@@ -60,3 +63,32 @@ def apply_windows_rocm_pal_defaults(
+         return PAL_DISABLE_SDMA_ENV
+     except Exception:  # noqa: BLE001 - a startup default must never stop the server
+         return None
++
++
++def apply_windows_rocm_copy_serialize_default(
++    environ: Optional[MutableMapping[str, str]] = None,
++    *,
++    platform: Optional[str] = None,
++    torch_version: Optional[Callable[[], Optional[str]]] = None,
++) -> Optional[str]:
++    """Set ``AMD_SERIALIZE_COPY=3`` for a Windows process that runs a ROCm build of torch, unless already set.
++
++    On a gfx1151 Windows runner (torch 2.11.0+rocm7.14.0, HIP 7.14.60850) a Qwen-Image-2.1 render of one seed
++    changed from call to call inside one process: the denoiser's latents differed while the text encoder and the VAE
++    were bit-stable, and a few renders came out visibly broken (a grid over the image, a washed-out one). With
++    ``AMD_SERIALIZE_COPY=3`` every render of the seed was identical, at the same wall time per render. Linux renders
++    were already byte-identical. Same contract as :func:`apply_windows_rocm_pal_defaults`: before HIP initialises,
++    inherited by children, an explicit value (including ``0``) wins, never raises.
++    """
++    env = os.environ if environ is None else environ
++    try:
++        if (platform or sys.platform) != "win32":
++            return None
++        if AMD_SERIALIZE_COPY_ENV in env:
++            return None
++        if not _is_rocm_torch((torch_version or _installed_torch_version)()):
++            return None
++        env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
++        return AMD_SERIALIZE_COPY_ENV
++    except Exception:  # noqa: BLE001 - a startup default must never stop the server
++        return None
