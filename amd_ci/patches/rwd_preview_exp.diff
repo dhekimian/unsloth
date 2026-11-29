@@ -1,0 +1,75 @@
+diff --git a/studio/backend/core/inference/diffusion_preview.py b/studio/backend/core/inference/diffusion_preview.py
+index bbf9c8bfd5..07b0f54415 100644
+--- a/studio/backend/core/inference/diffusion_preview.py
++++ b/studio/backend/core/inference/diffusion_preview.py
+@@ -464,12 +464,20 @@ class LatentPreviewer:
+                 n = img.numel()
+                 if n > slot["host"].numel():
+                     return
+-                slot["host"][:n].copy_(img.view(-1), non_blocking = True)
+-                slot["event"].record(torch.cuda.current_stream(self.device))
++                _rwd = os.environ.get("UNSLOTH_DIFFUSION_PREVIEW_RWD", "")
++                if _rwd == "sync":
++                    slot["host"][:n].copy_(img.view(-1))
++                else:
++                    slot["host"][:n].copy_(img.view(-1), non_blocking = True)
++                    slot["event"].record(torch.cuda.current_stream(self.device))
++                if _rwd == "keep":
++                    slot["src"] = img
+                 slot["shape"] = tuple(img.shape)
+                 slot["step"] = self._seq = self._seq + 1
+-                slot["state"] = "copying"
++                slot["state"] = "landed" if _rwd == "sync" else "copying"
+                 self.emitted += 1
++                if _rwd in ("samethread", "sync"):
++                    self._rwd_harvest_here()
+ 
+     def _free_slot(self) -> Optional[dict]:
+         with self._slot_lock:
+@@ -478,7 +486,27 @@ class LatentPreviewer:
+                     return slot
+         return None
+ 
++    def _rwd_harvest_here(self) -> None:
++        """Experiment: event queries on the denoise thread only; the worker reads ``landed`` slots."""
++        sync = os.environ.get("UNSLOTH_DIFFUSION_PREVIEW_RWD", "") == "sync"
++        for slot in self._slots:
++            with self._slot_lock:
++                if slot["state"] != "copying":
++                    continue
++            if sync or slot["event"].query():
++                with self._slot_lock:
++                    slot["state"] = "landed"
++        self._wake.set()
++
+     def _harvest(self) -> list:
++        if os.environ.get("UNSLOTH_DIFFUSION_PREVIEW_RWD", "") in ("samethread", "sync"):
++            ready = []
++            for slot in self._slots:
++                with self._slot_lock:
++                    if slot["state"] == "landed":
++                        slot["state"] = "encoding"
++                        ready.append(slot)
++            return ready
+         ready = []
+         with _hold_off() as clear:
+             if not clear:
+@@ -529,7 +557,9 @@ class LatentPreviewer:
+         back_to: str = "free",
+     ) -> None:
+         with self._slot_lock:
+-            slot["state"] = back_to
++            slot["state"] = "landed" if (back_to == "copying" and os.environ.get("UNSLOTH_DIFFUSION_PREVIEW_RWD", "") in ("samethread", "sync")) else back_to
++            if back_to == "free":
++                slot.pop("src", None)
+ 
+     def _encode(self, slot: dict) -> None:
+         try:
+@@ -543,6 +573,7 @@ class LatentPreviewer:
+         finally:
+             with self._slot_lock:
+                 slot["state"] = "free"
++                slot.pop("src", None)
+ 
+ 
+ def encode_jpeg(
