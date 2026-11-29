@@ -1,0 +1,66 @@
+diff --git a/tests/test_gemv_rows_cap_table.py b/tests/test_gemv_rows_cap_table.py
+index bca7b8b2c1..ce0fee459f 100644
+--- a/tests/test_gemv_rows_cap_table.py
++++ b/tests/test_gemv_rows_cap_table.py
+@@ -14,6 +14,11 @@ def _fresh(monkeypatch, arch):
+     monkeypatch.setattr(U, "_GEMV_ROWS_BNB_FROM", {})
+     monkeypatch.setattr(U, "_GEMV_MAX_ROWS", 4)
+     monkeypatch.setattr(torch.version, "hip", None)
++    # A ROCm build also names itself in its version tag (is_rocm_torch's fallback): drop it too, or a ROCm host
++    # still reads as ROCm and never sees the faked CUDA architecture.
++    monkeypatch.setattr(
++        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
++    )
+     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
+ 
+ 
+diff --git a/tests/test_int8_load_in_8bit.py b/tests/test_int8_load_in_8bit.py
+index 90e8bca5d6..bff885cec0 100644
+--- a/tests/test_int8_load_in_8bit.py
++++ b/tests/test_int8_load_in_8bit.py
+@@ -196,6 +196,8 @@ def test_device_rule(monkeypatch, capability, hip, ok):
+     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+     monkeypatch.setattr(torch.version, "hip", hip)
++    if hip is None:  # a ROCm host also names itself in the version tag (is_rocm_torch's fallback)
++        monkeypatch.setattr(torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128")
+     monkeypatch.setattr(IL, "int8_lora_supported", lambda device: None)
+     assert (oq._int8_auto_device_reason() is None) is ok
+ 
+@@ -206,6 +208,8 @@ def test_device_rule_reads_the_recipe_gate(monkeypatch):
+ 
+     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+     monkeypatch.setattr(torch.version, "hip", None)
++    # A ROCm host also names itself in the version tag (is_rocm_torch's fallback): drop it too.
++    monkeypatch.setattr(torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128")
+     monkeypatch.setattr(IL, "int8_lora_supported", lambda device: None)
+     gates = P.get_recipe("int8_lora_rotated").gates
+     monkeypatch.setitem(gates, "sm90", P.Gate("explicit", evidence = "test"))
+diff --git a/tests/test_nf4_triton_gemv.py b/tests/test_nf4_triton_gemv.py
+index 9513bd40c6..c86253a2e8 100644
+--- a/tests/test_nf4_triton_gemv.py
++++ b/tests/test_nf4_triton_gemv.py
+@@ -369,6 +369,11 @@ def test_rows_or_dequantize_is_fixed_per_architecture(monkeypatch, arch, env, wi
+         monkeypatch.setenv("UNSLOTH_GEMV_MAX_ROWS", env)
+         monkeypatch.setattr(utils, "_GEMV_MAX_ROWS", int(env))
+     monkeypatch.setattr(torch.version, "hip", None)
++    # A ROCm build also names itself in its version tag (is_rocm_torch's fallback): drop it too, or a ROCm host
++    # still reads as ROCm and never sees the faked CUDA architecture.
++    monkeypatch.setattr(
++        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
++    )
+     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
+     proj = _linear4bit(1024, 4096)
+     W, W_quant = utils.get_lora_parameters_bias(proj)[:2]
+@@ -549,6 +554,11 @@ def test_a_bnb_handoff_at_4_rows_leaves_the_gemv_only_for_a_bnb_gemm_that_runs(c
+     # Only the routing cache sees the faked architecture; Triton must still compile for the real GPU.
+     with monkeypatch.context() as routing:
+         routing.setattr(torch.version, "hip", None)
++        # A ROCm build also names itself in its version tag (is_rocm_torch's fallback): drop it too, or a ROCm host
++        # still reads as ROCm and never sees the faked CUDA architecture.
++        routing.setattr(
++            torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
++        )
+         arch = (8, 0) if case == "other_arch" else (7, 5)
+         routing.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
+         utils._gemv_rows_cap(torch.device("cuda", torch.cuda.current_device()))
