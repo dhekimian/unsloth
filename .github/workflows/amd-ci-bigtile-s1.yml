@@ -1,0 +1,112 @@
+name: "AMD CI: RDNA INT8 GEMM 256x128x128 tile ISA + microbench (gfx1151)"
+
+# r14-neon0#1 step 1. Measurement only: no secret is referenced and nothing is downloaded from Hugging Face.
+# Studio main is installed with its own install.sh; the probe launches Studio's unchanged w8a8_mm Triton kernel
+# at the comfy-kitchen #338 tile shape and contrast arms, 3 fresh processes.
+
+on:
+  push:
+    branches: [amd-ci-bigtile-s1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  BASE_SHA: "37f46c9a2d4e3e270f1554ba2e49353b98482a43"
+
+jobs:
+
+  gpu:
+    name: "bigtile ISA + microbench (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 150
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "bigtile-s1"
+
+      - name: Hardware gate
+        run: |
+          set -euo pipefail
+          python3 amd_ci/lib/gate.py --no-torch --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 \
+            --out "$AMD_CI_WORK/out/host.json" || \
+          echo "note: gate ran before the venv exists; re-gated after install below"
+
+      - name: Studio main checkout
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none "$UPSTREAM" "$AMD_CI_WORK/repo"
+          git -C "$AMD_CI_WORK/repo" worktree add -q --detach "$AMD_CI_WORK/states/head" "$BASE_SHA"
+          git -C "$AMD_CI_WORK/states/head" log -1 --format='%H %s'
+
+      - name: Environment and real gate
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          cd "$AMD_CI_WORK/states/head"
+          export UNSLOTH_STUDIO_HOME="$AMD_CI_WORK/studio"
+          echo "UNSLOTH_STUDIO_HOME=$UNSLOTH_STUDIO_HOME" >> "$GITHUB_ENV"
+          export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
+          set +e
+          bash install.sh --local 2>&1 | tail -15
+          rc=${PIPESTATUS[0]}
+          set -e
+          [ "$rc" -eq 0 ] || exit "$rc"
+          V=""
+          for c in "$UNSLOTH_STUDIO_HOME"/unsloth_studio "$UNSLOTH_STUDIO_HOME"/.venv_t5_*; do
+            [ -x "$c/bin/python" ] && { V="$c"; break; }
+          done
+          [ -n "$V" ] || { echo "FATAL: no Studio venv"; exit 1; }
+          echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 --out "$AMD_CI_WORK/out/host.json"
+
+      - name: Probe, 3 fresh processes (ISA from the first)
+        timeout-minutes: 60
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/bigtile"
+          cd "$AMD_CI_WORK"
+          for rep in 1 2 3; do
+            ISA=""
+            [ "$rep" = 1 ] && ISA="--isa-dir $AMD_CI_WORK/out/bigtile/isa"
+            export TRITON_CACHE_DIR="$AMD_CI_WORK/triton_cache_$rep"
+            timeout 1500 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/bigtile/bigtile_probe.py" \
+              --backend "$AMD_CI_WORK/states/head/studio/backend" \
+              --out "$AMD_CI_WORK/out/bigtile/rep$rep.json" $ISA > "$AMD_CI_WORK/out/bigtile/rep$rep.log" 2>&1
+            echo "rep $rep rc=$?"
+            tail -3 "$AMD_CI_WORK/out/bigtile/rep$rep.log"
+          done
+          ls -la "$AMD_CI_WORK/out/bigtile" "$AMD_CI_WORK/out/bigtile/isa"
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bigtile-s1
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
