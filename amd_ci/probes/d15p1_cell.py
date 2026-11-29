@@ -168,10 +168,15 @@ def main():
 def analyse(prof, torch):
     from torch.autograd import DeviceType
     kern: dict = {}
+    ann: dict = {}
     total = 0.0
     n = 0
     for e in prof.events():
         if e.device_type != DeviceType.CUDA:
+            continue
+        if e.name.startswith("## "):
+            # gpu_user_annotation ranges (e.g. "## Call CompiledFxGraph ##") span the kernels they contain
+            ann[e.name] = ann.get(e.name, 0.0) + float(e.time_range.elapsed_us())
             continue
         us = float(e.time_range.elapsed_us())
         total += us
@@ -185,6 +190,7 @@ def analyse(prof, torch):
     res["gemm_kernel_ms_per_step"] = gemm_us / 1000 / steps
     res["gemm_kernel_share"] = gemm_us / total if total else None
     res["n_device_events"] = n
+    res["annotations_ms_per_step"] = {k[:120]: v / 1000 / steps for k, v in sorted(ann.items(), key = lambda kv: -kv[1])[:20]}
     top = sorted(kern.items(), key = lambda kv: -kv[1][0])[:60]
     res["top_kernels"] = [{"name": k[:220], "ms_per_step": v[0] / 1000 / steps, "calls_per_step": v[1] / steps,
                            "gemm": bool(GEMM_KERNEL.search(k))} for k, v in top]

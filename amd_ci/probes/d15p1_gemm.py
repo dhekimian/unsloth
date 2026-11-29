@@ -41,7 +41,8 @@ def sig_lines(path):
             line = line.strip()
             if line.startswith(("Gemm", "ScaledGemm")) and line not in out:
                 out.append(line)
-    return out
+    # bf16 / fp16 (the training GEMMs) first, so --max-sigs keeps them
+    return sorted(out, key = lambda ln: 0 if ("_BFloat16_" in ln or "_Half_" in ln) else 1)
 
 
 def parse(line, torch):

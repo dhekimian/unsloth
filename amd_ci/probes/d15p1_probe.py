@@ -194,7 +194,7 @@ def main() -> int:
         M["record"] = run(f"{short}_record", cell + ["--mode", "record", "--warmup", "2"],
                           {**uc, "PYTORCH_TUNABLEOP_ENABLED": "1", "PYTORCH_TUNABLEOP_TUNING": "0",
                            "PYTORCH_TUNABLEOP_RECORD_UNTUNED": "1",
-                           "PYTORCH_TUNABLEOP_UNTUNED_FILENAME": str(ms / "untuned%d.csv"),
+                           "PYTORCH_TUNABLEOP_UNTUNED_FILENAME": str(ms / "untuned.csv"),  # torch appends the ordinal
                            "PYTORCH_TUNABLEOP_FILENAME": str(ms / "none_record%d.csv")}, ms / "run_record", 1800)
         untuned = ms / "untuned0.csv"
         M["untuned_files"] = sorted(p.name for p in ms.glob("untuned*.csv"))
@@ -213,7 +213,7 @@ def main() -> int:
         M["tune"] = run(f"{short}_tune", ["tune", "--untuned", str(untuned), "--results", str(tuned),
                                           "--max-sigs", str(args.max_sigs)],
                         {"PYTORCH_TUNABLEOP_ENABLED": "1", "PYTORCH_TUNABLEOP_TUNING": "1",
-                         "PYTORCH_TUNABLEOP_NUMERICAL_CHECK": "1",
+                         "PYTORCH_TUNABLEOP_NUMERICAL_CHECK": "1e-2_1e-2",  # atol_rtol vs the default pick
                          "PYTORCH_TUNABLEOP_FILENAME": str(ms / "torch_tuned%d.csv")}, ms / "run_tune", args.tune_timeout,
                         script = "d15p1_gemm.py")
         M["tuned_files"] = sorted(p.name for p in ms.glob("*tuned*.csv"))
@@ -241,7 +241,7 @@ def main() -> int:
         M["prof_tuned"] = run(f"{short}_prof_tuned", cell + ["--mode", "prof", "--warmup", str(args.warmup),
                                                              "--trace", str(out_dir / f"{short}_prof_tuned.trace.json")],
                               {**uc, **replay, "PYTORCH_TUNABLEOP_RECORD_UNTUNED": "1",
-                               "PYTORCH_TUNABLEOP_UNTUNED_FILENAME": str(ms / "miss_prof%d.csv")}, ms / "run_prof_tuned", 1800)
+                               "PYTORCH_TUNABLEOP_UNTUNED_FILENAME": str(ms / "miss_prof.csv")}, ms / "run_prof_tuned", 1800)
         M["prof_tuned"]["missed_sigs"] = [ln for p in ms.glob("miss_prof*.csv")
                                           for ln in p.read_text(encoding = "utf-8").splitlines() if ln.startswith("Gemm")]
         for t in ("default", "tuned"):
@@ -267,7 +267,7 @@ def main() -> int:
             if arm == "tuned":
                 env.update(replay)
                 env.update({"PYTORCH_TUNABLEOP_RECORD_UNTUNED": "1",
-                            "PYTORCH_TUNABLEOP_UNTUNED_FILENAME": str(ms / f"miss_t{i}_%d.csv")})
+                            "PYTORCH_TUNABLEOP_UNTUNED_FILENAME": str(ms / f"miss_t{i}_.csv")})
             r = run(f"{short}_time{i}_{arm}", cell + ["--mode", "time", "--warmup", str(args.warmup), "--steps",
                                                       str(args.steps), "--grads-ref", str(ref)], env, ms / f"run_t{i}", 1800)
             r["arm"] = arm
