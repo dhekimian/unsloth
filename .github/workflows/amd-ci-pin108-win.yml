@@ -1,0 +1,99 @@
+name: "AMD CI (Windows) sd.cpp pin A/B: master-982-0518b34-u9213d05 vs fork #93+#108 build (u626b0cc), released Vulkan + CPU x64 builds"
+
+# Measurement only, no Studio checkout. No secret is referenced: the public release zips from
+# unslothai/stable-diffusion.cpp and public unsloth/* GGUF / VAE files are fetched without any token.
+
+on:
+  push:
+    branches: [amd-ci-pin108-win]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux-control:
+    name: "linux control (selector diagnosis)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 10
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - name: Report which machine answered
+        run: |
+          echo "machine: $(uname -n)"
+
+  windows:
+    name: "sd-cli pin A/B on Windows (Vulkan + CPU x64)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 75
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "pin108-win"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) { Write-Host "FATAL: no system Python"; exit 1 }
+          & $found --version
+          Write-Host "runner: $env:RUNNER_NAME os: [$env:RUNNER_OS]"
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Pin A/B probe
+        timeout-minutes: 58
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out" | Out-Null
+          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\amd_ci\probes\pinab\pin_ab.py" `
+            --work "$env:AMD_CI_WORK\pinab" --out "$env:AMD_CI_WORK\out\pin_ab.json" `
+            --backends win-vulkan,win-cpu --budget-min 48 *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\pin_ab.log" | Out-String | Write-Host
+          Write-Host "probe exit $LASTEXITCODE"
+          Copy-Item -Recurse -Force "$env:AMD_CI_WORK\pinab\renders" "$env:AMD_CI_WORK\out\renders" -ErrorAction SilentlyContinue
+          Copy-Item -Recurse -Force "$env:AMD_CI_WORK\pinab\logs" "$env:AMD_CI_WORK\out\logs" -ErrorAction SilentlyContinue
+          exit 0
+
+      - name: Stop leftover child processes
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK) | Where-Object { $_ -and $_.Length -gt 3 }
+          $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $left | ForEach-Object { Write-Host "stopping $($_.Id) $($_.Path)" }
+          $left | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "stopped: $($left.Count)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pin108-win
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
