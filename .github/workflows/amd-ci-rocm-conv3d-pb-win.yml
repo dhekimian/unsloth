@@ -234,7 +234,15 @@ jobs:
           }
           exit 0
 
-      - name: "Root cause in isolation: LTX conv_in on the Wan literal input (head first, then base)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rpb-win-pre
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: "Root cause in isolation: LTX conv_in on the Wan literal input (head)"
         timeout-minutes: 40
         run: |
           $ErrorActionPreference = "Continue"
@@ -243,7 +251,34 @@ jobs:
           $R = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/run_t.py"
           $S = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/win_summary.py"
           New-Item -ItemType Directory -Force -Path "$W\out\fault" | Out-Null
-          foreach ($s in @("head", "base")) {
+          foreach ($s in @("head")) {
+            $env:TRITON_CACHE_DIR = "$W\tc_fault_$s"
+            & $py $R --timeout 1200 --log "$W\out\fault\$s.log" `
+              $py -u "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/fault_probe.py" `
+              --backend "$W\states\$s\studio\backend" --out "$W\out\fault\$s.json"
+            Write-Host "fault $s rc=$LASTEXITCODE"
+            & $py $S fault "$W\out\fault\$s.json"
+            & $py $S alive "$W\out\fault\gpu_alive.jsonl" "fault_$s"
+          }
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rpb-win-headfault
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: "Root cause in isolation: LTX conv_in on the Wan literal input (base, last: a real fault on Windows can take the runner down)"
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          $py = $env:AMD_CI_PY
+          $R = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/run_t.py"
+          $S = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/win_summary.py"
+                    foreach ($s in @("base")) {
             $env:TRITON_CACHE_DIR = "$W\tc_fault_$s"
             & $py $R --timeout 1200 --log "$W\out\fault\$s.log" `
               $py -u "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/fault_probe.py" `
