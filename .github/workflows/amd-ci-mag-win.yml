@@ -176,11 +176,18 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out\moss" | Out-Null
           $env:HF_XET_HIGH_PERFORMANCE = "1"
           Remove-Item Env:HF_TOKEN -ErrorAction SilentlyContinue
-          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\amd_ci\probes\mag\moss_auto_share.py" `
-            --backend (Join-Path $states.paths.head "studio\backend") `
-            --out "$env:AMD_CI_WORK\out\moss\moss.json" --renders 1 *>&1 |
-            Tee-Object -FilePath "$env:AMD_CI_WORK\out\moss\moss.log" | Select-Object -Last 30 | Out-String | Write-Host
-          Write-Host "moss exit $LASTEXITCODE"
+          $o = "$env:AMD_CI_WORK\out\moss"
+          # Own process with a hard limit: a Windows ROCm process was seen not to exit after its last line.
+          $proc = Start-Process -FilePath $env:AMD_CI_PY -NoNewWindow -PassThru `
+            -ArgumentList @("-u", "$env:GITHUB_WORKSPACE\amd_ci\probes\mag\moss_auto_share.py", "--backend",
+                            (Join-Path $states.paths.head "studio\backend"), "--out", "$o\moss.json", "--renders", "1") `
+            -RedirectStandardOutput "$o\moss.log" -RedirectStandardError "$o\moss.err"
+          if (-not $proc.WaitForExit(2700000)) {
+            Write-Host "probe did not exit in 45 min: killed (moss.json is saved before exit)"
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+          Get-Content "$o\moss.log" -Tail 5 | Write-Host
+          Write-Host "moss done"
           exit 0
 
       - name: Stop leftover child processes
