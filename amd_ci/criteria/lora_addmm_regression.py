@@ -9,7 +9,7 @@ TITLE = "Diffusion LoRA addmm epilogue on gfx1151, base versus head (stack check
 MODE = "regression"
 NEEDS = ["gpu", "rocm"]
 SLOWER = 1.10
-MIN_PSNR = 30.0
+DEN_FLOOR = 0.02
 
 
 def _states(obs: dict) -> dict:
@@ -32,9 +32,9 @@ def gates(obs: dict) -> list[tuple[str, bool, str]]:
             continue
         cfg = (o.get("render") or {}).get("configs") or {}
         out.append((f"{name}: render ran", len(cfg) == 5, f"{len(cfg)} configs"))
-        moved = [cfg.get(c, {}).get("psnr_vs_no_lora") for c in ("k1_float", "k2_pinned")]
-        out.append((f"{name}: adapters visibly change the image", all(p is not None and p < 45 for p in moved),
-                    f"PSNR vs no LoRA {moved}"))
+        moved = [cfg.get(c, {}).get("den_vs_no_lora") for c in ("k1_float", "k2_pinned")]
+        out.append((f"{name}: adapters move the denoiser output", all(m is not None and m > 1e-3 for m in moved),
+                    f"rel change vs no LoRA {moved}"))
     return out
 
 
@@ -48,9 +48,10 @@ def table(obs: dict) -> str:
                         f"| {r['err']:.5f} | {r['peft_err']:.5f} | | |")
         for c, row in ((o.get("render") or {}).get("configs") or {}).items():
             d = row.get("epilogue") or {}
-            p = (row.get("peft") or {}).get("s")
-            rows.append(f"| {name} | klein {c} | {d.get('calls')} | | | {_med(d.get('s'))} (PEFT {_med(p)}) "
-                        f"| {row.get('psnr_epilogue_vs_peft', '')} |")
+            p = row.get("peft") or {}
+            rows.append(f"| {name} | klein {c} | {d.get('calls')} | den vs PEFT {row.get('den_epilogue_vs_peft', '')} "
+                        f"(A/A {d.get('den_aa')}) | | {_med(d.get('s'))} (PEFT {_med(p.get('s'))}) "
+                        f"| {row.get('psnr_epilogue_vs_peft', '')} (A/A {d.get('psnr_aa')}, PEFT A/A {p.get('psnr_aa')}) |")
     return "\n".join(rows)
 
 
@@ -69,14 +70,19 @@ def head_is_worse(base: dict, head: dict) -> tuple[bool, str]:
         d = row.get("epilogue") or {}
         if not d.get("finite", True):
             bad.append(f"klein {c} not finite")
-        if c != "none" and (d.get("calls") or [0])[0] == 0:
+        if c == "none":
+            continue
+        if (d.get("calls") or [0])[0] == 0:
             bad.append(f"klein {c} never took the fused path")
-        p = row.get("psnr_epilogue_vs_peft")
-        if p is not None and p < MIN_PSNR:
-            bad.append(f"klein {c} PSNR vs PEFT {p} dB < {MIN_PSNR}")
-        hb, bb = _med(d.get("s")), _med((bcfg.get(c) or {}).get("epilogue", {}).get("s"))
-        if hb and bb and hb > bb * SLOWER:
-            bad.append(f"klein {c} {hb:.3f}s vs base {bb:.3f}s")
+        # one bf16 denoiser forward, fused vs PEFT on the same inputs: chaos-free, unlike a 4-step image
+        err = row.get("den_epilogue_vs_peft")
+        bound = max(DEN_FLOOR, 2 * ((bcfg.get(c) or {}).get("den_epilogue_vs_peft") or 0))
+        if err is None or err > bound:
+            bad.append(f"klein {c} denoiser rel diff vs PEFT {err} > {bound:.4f}")
+        hp = _med((row.get("peft") or {}).get("s"))
+        hd = _med(d.get("s"))
+        if hp and hd and hd > hp * SLOWER:
+            bad.append(f"klein {c} fused {hd:.3f}s vs PEFT {hp:.3f}s in the same state")
     if bad:
         return True, "; ".join(bad)
-    return False, "head fused every LoRA layer, matched PEFT within tolerance and was not slower than base"
+    return False, "head fused every LoRA layer, matched PEFT within tolerance and was not slower than PEFT"

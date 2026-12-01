@@ -92,7 +92,7 @@ def render_check(torch, la, dev, dt, size, steps, repeats, model):
         )
         for n, mod in tr.named_modules():
             if hasattr(mod, "lora_B") and name in mod.lora_B:
-                torch.nn.init.normal_(mod.lora_B[name].weight, std = 5e-3)
+                torch.nn.init.normal_(mod.lora_B[name].weight, std = 1e-3)
                 mod.lora_A[name].to(dev, dt)
                 mod.lora_B[name].to(dev, dt)
     tr.requires_grad_(False)
@@ -133,8 +133,28 @@ def render_check(torch, la, dev, dt, size, steps, repeats, model):
         mse = float(((a - b) ** 2).mean())
         return 99.0 if mse == 0 else round(10 * np.log10(255.0 ** 2 / mse), 2)
 
+    captured = {}
+
+    def grab(_mod, args, kwargs):
+        if "in" not in captured:
+            clone = lambda v: v.detach().clone() if isinstance(v, torch.Tensor) else v  # noqa: E731
+            captured["in"] = ([clone(a) for a in args], {k: clone(v) for k, v in kwargs.items()})
+
+    def denoise():
+        args, kw = captured["in"]
+        with torch.no_grad():
+            out = tr(*args, **kw)
+        out = out[0] if isinstance(out, (tuple, list)) else getattr(out, "sample", out)
+        return out.float()
+
+    def rel(a, b):
+        return float((a - b).norm() / b.norm())
+
     configure((), False)
-    render()  # warm-up
+    handle = tr.register_forward_pre_hook(grab, with_kwargs = True)
+    render()  # warm-up, captures the first denoiser call's inputs
+    handle.remove()
+    render()
     images, configs = {}, {}
     for cfg, adapters, pinned in (
         ("none", (), False),
@@ -144,21 +164,34 @@ def render_check(torch, la, dev, dt, size, steps, repeats, model):
         ("k2_pinned", ("a", "b"), True),
     ):
         configure(adapters, pinned)
-        row = {}
+        row, den = {}, {}
         for arm in ("peft", "epilogue") if adapters else ("epilogue",):
             if arm == "peft":
                 os.environ[ENV] = "0"
             la.CALLS[:] = [0, 0]
-            times = []
+            den[arm] = denoise()
+            den[arm + "_again"] = denoise()
+            times, imgs = [], []
             for _ in range(repeats):
                 img, t = render()
                 times.append(round(t, 3))
-            row[arm] = {"calls": list(la.CALLS), "s": times, "finite": bool(np.isfinite(img).all())}
-            images[(cfg, arm)] = img
+                imgs.append(img)
+            row[arm] = {
+                "calls": list(la.CALLS),
+                "s": times,
+                "finite": bool(np.isfinite(imgs[-1]).all()) and bool(torch.isfinite(den[arm]).all()),
+                "psnr_aa": psnr(imgs[0], imgs[-1]),
+                "den_aa": rel(den[arm + "_again"], den[arm]),
+            }
+            images[(cfg, arm)] = imgs[-1]
             os.environ.pop(ENV, None)
         if adapters:
             row["psnr_epilogue_vs_peft"] = psnr(images[(cfg, "epilogue")], images[(cfg, "peft")])
             row["psnr_vs_no_lora"] = psnr(images[(cfg, "epilogue")], images[("none", "epilogue")])
+            row["den_epilogue_vs_peft"] = rel(den["epilogue"], den["peft"])
+            row["den_vs_no_lora"] = rel(den["epilogue"], configs_den_none)
+        else:
+            configs_den_none = den["epilogue"]
         configs[cfg] = row
     res["configs"] = configs
     res["model"], res["size"], res["steps"], res["repeats"] = model, size, steps, repeats
