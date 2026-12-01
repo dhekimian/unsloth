@@ -2589,6 +2589,41 @@ class TestAnthropicPassthroughEmitter:
         parsed = self._parse(delta_event)
         assert parsed["delta"]["stop_reason"] == "end_turn"
 
+    def test_tool_call_finished_with_stop_sets_tool_use(self):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "type": "function"}
+        e.feed_chunk(_chunk(tool_calls = [{**call, "function": {"name": "Bash", "arguments": ""}}]))
+        e.feed_chunk(_chunk(tool_calls = [{"index": 0, "function": {"arguments": "{}"}}]))
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "tool_use"
+
+    def test_tool_call_cut_by_length_keeps_max_tokens(self):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        e.feed_chunk(
+            _chunk(
+                tool_calls = [
+                    {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+                ]
+            )
+        )
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "length"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "max_tokens"
+
+    @pytest.mark.parametrize("finish_reason", [None, "content_filter"])
+    def test_tool_call_not_finished_with_stop_is_not_tool_use(self, finish_reason):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+        e.feed_chunk(_chunk(tool_calls = [call]))
+        if finish_reason:
+            e.feed_chunk({"choices": [{"delta": {}, "finish_reason": finish_reason}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "end_turn"
+
     def test_finish_reason_length_sets_max_tokens(self):
         e = AnthropicPassthroughEmitter()
         e.start("msg_1", "m")
