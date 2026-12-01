@@ -71,7 +71,7 @@ jobs:
           export HF_XET_HIGH_PERFORMANCE=1
           unset HF_TOKEN HUGGING_FACE_HUB_TOKEN
           timeout 8400 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/mag/moss_auto_share.py" \
-            --backend "$AMD_CI_WORK/states/head/studio/backend" --out "$AMD_CI_WORK/out/moss/moss.json" \
+            --backend "$AMD_CI_WORK/states/head/studio/backend" --out "$AMD_CI_WORK/out/moss/moss.json" --renders 2 \
             > "$AMD_CI_WORK/out/moss/moss.log" 2>&1
           echo "moss rc=$?"
           tail -30 "$AMD_CI_WORK/out/moss/moss.log"
