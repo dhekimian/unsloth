@@ -1,0 +1,258 @@
+name: "AMD CI wexit (Windows gfx1151): does a Studio diffusion process exit after its last line"
+
+# One tree (main b92d55a6a3). Arms differ in how the process is launched (PowerShell Tee pipeline vs Start-Process
+# with file redirects) and how it exits (sys.exit, os._exit, uncaught exception). No secret is referenced; public repos.
+
+# Generated from amd_ci/templates/workflow_windows.yml by scaffold.py --windows.
+#
+# The Windows half of the devlab-dispatch pool: four GMKtec NucBox EVO-X2 Strix
+# Halo boxes running Windows 11 Pro, with an AMD Radeon 8060S visible to Windows.
+# They match in seconds and never queue. Everything below is measured on them:
+#
+#   shell: powershell     the ONLY correct value. `pwsh` is not installed (there
+#                         is no PowerShell 7, only 5.1 Desktop) and neither is
+#                         `bash`. Either one fails before the step's first line.
+#                         Set as a job default so no step can drift off it.
+#   no docker             not installed on any of the four. Containerised work
+#                         stays on the Linux runners; there is no Windows target
+#                         for it on this pool.
+#   RUNNER_OS             has been observed EMPTY on these jobs, and correct on
+#                         others. Echo it before branching on it; a bash-style
+#                         ${RUNNER_OS:-?} in a PowerShell block is always "".
+#   machine names         the X2-LA01-* prefix is SHARED with the Linux pool, so
+#                         the name does not tell you which OS answered.
+#   no shared state       jobs land on DIFFERENT machines and share no image
+#                         cache and no disk. Anything fetched in one job must be
+#                         fetched again in the next.
+#
+# The linux-control job exists to be diagnostic, not useful. A label that matches
+# no runner does not fail a job, it queues it forever, and that looks exactly like
+# a busy pool from the run list. This job differs from the Windows one ONLY in the
+# OS label, so if it starts and the Windows job does not, the selector is wrong.
+# Keep it, or reproduce it by pushing the same workflow twice.
+
+on:
+  push:
+    branches: [amd-ci-wexit-win]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: "b92d55a6a3264ff8435960c40acb21fcd3722d8e"
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  # Set to "1" for a PR already merged: compares the merge commit to its parent.
+  MERGED: "1"
+  # Set by scaffold.py --patch: base = PATCH_BASE, head = PATCH_BASE plus this diff (relative to the checkout).
+  PATCH_BASE: ""
+  PATCH_FILE: ""
+  PATCH_SHA256: ""
+
+jobs:
+
+  linux-control:
+    name: "wexit linux control (selector diagnosis)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 10
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - name: Report which machine answered
+        run: |
+          set +e
+          echo "control leg: the same selector with Linux in place of Windows"
+          echo "machine: $(uname -n)"
+          echo "If this job runs and the windows job stays queued, the Windows"
+          echo "selector matched no runner. If BOTH stay queued, the pool is busy."
+
+  windows:
+    name: "wexit on Windows (non-Docker)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 420
+    # Uncomment when the job actually measures the GPU. It is off by default
+    # because the four Windows boxes are four separate machines with four separate
+    # GPUs, so serialising all of them costs throughput for nothing; the labels
+    # cannot pin one machine, so there is no finer group to ask for. `lint_workflow.py`
+    # raises W101 if a step here touches GPU memory without a group.
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "wexit-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            Write-Host "Not skipping: a run that cannot start is a failure, not nothing to see."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Tree
+        run: |
+          $ErrorActionPreference = "Continue"
+          $repo = "$env:AMD_CI_WORK\repo"
+          git clone -q --filter=blob:none "$env:UPSTREAM" $repo
+          git -C $repo worktree add -q --detach "$env:AMD_CI_WORK\states\base" "$env:BASE_SHA"
+          if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: no tree"; exit 1 }
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out" | Out-Null
+          @{paths = @{head = "$env:AMD_CI_WORK\states\base"}} | ConvertTo-Json | Out-File -Encoding utf8 "$env:AMD_CI_WORK\out\states.json"
+
+      - name: Stop orphans of earlier runs
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Continue"
+          # One job runs per runner, so every process under this runner's temp dir is an orphan of a
+          # cancelled earlier run (this PR's or another's): stop and list them. An empty root never matches.
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | ForEach-Object { Write-Host "stopping orphan $($_.Id) $($_.Path) started $($_.StartTime)" }
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+          if ($orphans.Count -gt 0) { Start-Sleep -Seconds 3 }
+
+      - name: Studio environment (the tree's Windows installer)
+        timeout-minutes: 150
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:UNSLOTH_STUDIO_HOME = "$env:AMD_CI_WORK\studio"
+          Add-Content -Path $env:GITHUB_ENV -Value "UNSLOTH_STUDIO_HOME=$env:UNSLOTH_STUDIO_HOME"
+          Add-Content -Path $env:GITHUB_ENV -Value "HF_HOME=$env:AMD_CI_WORK\hf_home"
+          $states = Get-Content "$env:AMD_CI_WORK\out\states.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          Push-Location $states.paths.head
+          & powershell -NoProfile -ExecutionPolicy Bypass -File ".\install.ps1" --local --skip-autostart --no-rollback *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\studio_install.log" | Select-Object -Last 40 | Out-String | Write-Host
+          $irc = $LASTEXITCODE
+          Pop-Location
+          Write-Host "install.ps1 exit $irc"
+          $py = "$env:UNSLOTH_STUDIO_HOME\unsloth_studio\Scripts\python.exe"
+          if (-not (Test-Path -LiteralPath $py)) {
+            Write-Host "FATAL: no Studio venv at $py (installer exit $irc); out\studio_install.log has the whole log"
+            exit 1
+          }
+          & $py -m pip install -q psutil *>&1 | Out-Null
+          & $py -c "import torch, diffusers, transformers; print('torch', torch.__version__, 'hip', torch.version.hip, 'diffusers', diffusers.__version__, 'transformers', transformers.__version__)"
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
+          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require windows rocm gpu --expect-arch gfx1151 `
+            --out "$env:AMD_CI_WORK\out\host_rocm.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Arms: launch mode x exit mode x kill switches, hard limit per arm"
+        timeout-minutes: 260
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:HF_XET_HIGH_PERFORMANCE = "1"
+          Remove-Item Env:HF_TOKEN -ErrorAction SilentlyContinue
+          $p = "$env:GITHUB_WORKSPACE\amd_ci\probes\wexit\exit_probe.py"
+          $be = "$env:AMD_CI_WORK\states\base\studio\backend"
+          $kill = @("UNSLOTH_DIFFUSION_BG_COMPILE_WARM_POOL", "UNSLOTH_DIFFUSION_DEFERRED_PREWARM", "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D",
+                    "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD", "UNSLOTH_DIFFUSION_VAE_PREBUILD")
+          function Run-Arm([string]$name, [bool]$tee, [string[]]$extra, [bool]$switches) {
+            foreach ($k in $kill) { if ($switches) { Set-Item "Env:$k" "0" } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
+            if ($switches) { $env:TORCHINDUCTOR_COMPILE_THREADS = "1" } else { Remove-Item Env:TORCHINDUCTOR_COMPILE_THREADS -ErrorAction SilentlyContinue }
+            $o = "$env:AMD_CI_WORK\out\$name"
+            New-Item -ItemType Directory -Force -Path $o | Out-Null
+            $all = @("-u", $p, "--backend", $be, "--out-dir", $o) + $extra
+            $t0 = Get-Date
+            $job = $null; $proc = $null
+            if ($tee) {
+              # The exact shape of the hung steps: native command, all streams merged, piped to Tee-Object.
+              $job = Start-Job -ScriptBlock { param($py, $a, $log)
+                & $py @a *>&1 | Tee-Object -FilePath $log | Out-Null
+                "PIPELINE_END exit=$LASTEXITCODE" } -ArgumentList $env:AMD_CI_PY, $all, "$o\arm.log"
+            } else {
+              $proc = Start-Process -FilePath $env:AMD_CI_PY -NoNewWindow -PassThru -ArgumentList $all `
+                -RedirectStandardOutput "$o\arm.log" -RedirectStandardError "$o\arm.err"
+            }
+            $preAt = $null; $pyGoneAt = $null; $pyPid = $null; $endedAt = $null
+            while ($true) {
+              Start-Sleep -Seconds 3
+              $now = Get-Date
+              if (-not $pyPid -and (Test-Path "$o\markers.txt")) {
+                $m = Select-String -Path "$o\markers.txt" -Pattern "start pid=(\d+)" | Select-Object -First 1
+                if ($m) { $pyPid = [int]$m.Matches[0].Groups[1].Value }
+              }
+              if (-not $preAt -and (Test-Path "$o\markers.txt") -and (Select-String -Path "$o\markers.txt" -Pattern "pre_exit" -Quiet)) { $preAt = $now }
+              if ($pyPid -and -not $pyGoneAt -and -not (Get-Process -Id $pyPid -ErrorAction SilentlyContinue)) { $pyGoneAt = $now }
+              $ended = if ($tee) { $job.State -ne "Running" } else { $proc.HasExited }
+              if ($ended) { $endedAt = $now; break }
+              if ($preAt -and ($now - $preAt).TotalSeconds -gt 240) { break }
+              if (($now - $t0).TotalSeconds -gt 2400) { break }
+            }
+            $alive = @(Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t0 -and $_.ProcessId -ne $PID } |
+              ForEach-Object { [ordered]@{pid = $_.ProcessId; ppid = $_.ParentProcessId; name = $_.Name; exe = $_.ExecutablePath;
+                                         cmd = "$($_.CommandLine)".Substring(0, [Math]::Min(400, "$($_.CommandLine)".Length)); created = "$($_.CreationDate)"} })
+            $post = [ordered]@{arm = $name; tee = $tee; extra = ($extra -join " "); switches = $switches; py_pid = $pyPid
+              pre_exit_seen = [bool]$preAt; step_ended = [bool]$endedAt
+              python_gone_s_after_pre_exit = $(if ($preAt -and $pyGoneAt) { [Math]::Round(($pyGoneAt - $preAt).TotalSeconds, 1) } else { $null })
+              step_ended_s_after_pre_exit = $(if ($preAt -and $endedAt) { [Math]::Round(($endedAt - $preAt).TotalSeconds, 1) } else { $null })
+              python_alive_at_check = [bool]($pyPid -and (Get-Process -Id $pyPid -ErrorAction SilentlyContinue))
+              processes_started_in_arm_still_alive = $alive}
+            if ($job) { $post.job_state = "$($job.State)"; $post.job_output = "$(Receive-Job $job -ErrorAction SilentlyContinue)" }
+            $post | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 "$o\post.json"
+            Write-Host "ARM $name tee=$tee switches=$switches extra=[$($extra -join ' ')] pre_exit=$([bool]$preAt) python_gone_after=$($post.python_gone_s_after_pre_exit)s step_ended_after=$($post.step_ended_s_after_pre_exit)s python_alive=$($post.python_alive_at_check)"
+            $alive | ForEach-Object { Write-Host "  alive: $($_.pid) ppid=$($_.ppid) $($_.name) $($_.exe) :: $($_.cmd)" }
+            if (Test-Path "$o\markers.txt") { Get-Content "$o\markers.txt" -Encoding UTF8 | ForEach-Object { Write-Host "  marker: $_" } }
+            if (Test-Path "$o\arm.log") { Select-String -Path "$o\arm.log" -Pattern "^(SNAP|DONE)" | ForEach-Object { Write-Host "  $($_.Line.Substring(0, [Math]::Min(1500, $_.Line.Length)))" } }
+            # Cleanup: everything this arm started, so the next arm starts clean.
+            # Kill only the python process and its descendants (ppid closure; orphans keep their dead parent's id).
+            $tree = @{}; if ($pyPid) { $tree[$pyPid] = $true }
+            do { $grew = $false; foreach ($x in $alive) { if ($tree.ContainsKey([int]$x.ppid) -and -not $tree.ContainsKey([int]$x.pid)) { $tree[[int]$x.pid] = $true; $grew = $true } } } while ($grew)
+            Write-Host "  python tree still alive: $(@($alive | Where-Object { $tree.ContainsKey([int]$_.pid) } | ForEach-Object { "$($_.pid):$($_.name)" }) -join ', ')"
+            foreach ($k in $tree.Keys) { Stop-Process -Id $k -Force -ErrorAction SilentlyContinue }
+            if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 5
+          }
+          Run-Arm "A0_tee_noload_exit" $true @("--load", "0", "--mode", "exit") $false
+          Run-Arm "A1_tee_os_exit" $true @("--mode", "os_exit") $false
+          Run-Arm "A2_file_os_exit" $false @("--mode", "os_exit") $false
+          Run-Arm "A3_tee_unload_exit" $true @("--mode", "exit", "--unload", "1") $false
+          Run-Arm "A4_tee_raise" $true @("--mode", "raise") $false
+          Run-Arm "A5_tee_os_exit_switches" $true @("--mode", "os_exit") $true
+          exit 0
+
+      - name: Stop leftover child processes
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK) | Where-Object { $_ -and $_.Length -gt 3 }
+          $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $left | ForEach-Object { Write-Host "stopping $($_.Id) $($_.Path)" }
+          $left | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "stopped: $($left.Count)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wexit-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn

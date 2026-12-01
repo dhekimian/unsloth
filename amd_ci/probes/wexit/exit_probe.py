@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Does a Studio diffusion process exit after its last line? (Windows ROCm exit hang investigation)
+
+  exit_probe.py --backend <tree>/studio/backend --out-dir D --mode exit|os_exit|raise [--load 0|1] [--unload 0|1]
+
+Loads OpenMOSS-Team/MOSS-Image-SFT through DiffusionBackend at Auto (public unsloth/* weights), renders once,
+then exits the way --mode says. Before exiting it records: live threads (name, daemon, stack), the atexit callback
+count, every descendant process (pid, exe, cmdline, create time). Markers in D/markers.txt show how far interpreter
+shutdown got: 'pre_exit' (last Python line), 'atexit_first' (atexit began: every non-daemon thread joined),
+'atexit_last' (all atexit callbacks ran). faulthandler dumps every Python stack to D/faulthandler.txt each 30 s
+after pre_exit, so a shutdown stuck in Python shows where. Observes only."""
+from __future__ import annotations
+
+import argparse
+import atexit
+import faulthandler
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--backend", required = True)
+    ap.add_argument("--out-dir", required = True)
+    ap.add_argument("--mode", choices = ("exit", "os_exit", "raise"), default = "exit")
+    ap.add_argument("--load", type = int, default = 1)
+    ap.add_argument("--unload", type = int, default = 0)
+    ap.add_argument("--steps", type = int, default = 8)
+    ap.add_argument("--size", type = int, default = 768)
+    a = ap.parse_args()
+    for k in [k for k in os.environ if "TOKEN" in k]:
+        os.environ.pop(k, None)
+    out = Path(a.out_dir)
+    out.mkdir(parents = True, exist_ok = True)
+    markers = open(out / "markers.txt", "a", encoding = "utf-8", buffering = 1)
+
+    def mark(s: str) -> None:
+        markers.write(f"{time.time():.3f} {s}\n")
+        markers.flush()
+        os.fsync(markers.fileno())
+
+    atexit.register(mark, "atexit_last")  # registered first, runs last
+    mark(f"start pid={os.getpid()} ppid={os.getppid()}")
+    sys.path.insert(0, os.path.abspath(a.backend))
+    rec: dict = {"args": vars(a), "pid": os.getpid(),
+                 "env": {k: v for k, v in os.environ.items() if k.startswith(("UNSLOTH_", "TORCHINDUCTOR"))}}
+
+    def save():
+        (out / "record.json").write_text(json.dumps(rec, indent = 1, default = str), encoding = "utf-8")
+    eng = None
+    try:
+        import torch
+
+        rec["torch"], rec["hip"] = torch.__version__, torch.version.hip
+        torch.zeros(1, device = "cuda").add_(1)
+        torch.cuda.synchronize()
+        from core.inference.diffusion import DiffusionBackend
+
+        eng = DiffusionBackend()
+        if a.load:
+            t0 = time.perf_counter()
+            eng.begin_load("OpenMOSS-Team/MOSS-Image-SFT")
+            deadline = time.time() + 3600
+            while True:
+                p = eng.load_progress() or {}
+                if p.get("phase") == "ready":
+                    break
+                if p.get("phase") == "error" or p.get("error"):
+                    raise RuntimeError(f"load failed: {p.get('error')}")
+                if time.time() > deadline:
+                    raise TimeoutError(str(p))
+                time.sleep(0.5)
+            rec["load_s"] = round(time.perf_counter() - t0, 1)
+            t = time.perf_counter()
+            res = eng.generate(prompt = "a red fox sitting in fresh snow at golden hour", seed = 7,
+                               width = a.size, height = a.size, steps = a.steps, guidance = 2.5)
+            torch.cuda.synchronize()
+            rec["render_s"] = round(time.perf_counter() - t, 1)
+            rec["render_ok"] = bool(res.get("images"))
+            if a.unload:
+                t = time.perf_counter()
+                eng.unload()
+                rec["unload_s"] = round(time.perf_counter() - t, 1)
+    except BaseException as exc:  # noqa: BLE001
+        rec["error"] = repr(exc)[:600]
+        rec["tb"] = traceback.format_exc()[-3000:]
+
+    # Snapshot of what could keep the process alive.
+    frames = sys._current_frames()
+    rec["threads"] = [{"name": t.name, "daemon": t.daemon, "alive": t.is_alive(), "ident": t.ident,
+                       "target": repr(getattr(t, "_target", None))[:160],
+                       "stack": "".join(traceback.format_stack(frames[t.ident])[-4:]) if t.ident in frames else None}
+                      for t in threading.enumerate()]
+    rec["non_daemon_threads"] = [t["name"] for t in rec["threads"]
+                                 if not t["daemon"] and t["name"] != "MainThread"]
+    try:
+        rec["atexit_callbacks"] = atexit._ncallbacks()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import psutil
+
+        kids = []
+        for c in psutil.Process().children(recursive = True):
+            try:
+                kids.append({"pid": c.pid, "ppid": c.ppid(), "name": c.name(), "exe": c.exe(),
+                             "cmdline": " ".join(c.cmdline())[:400], "create_time": c.create_time()})
+            except Exception as exc:  # noqa: BLE001
+                kids.append({"pid": c.pid, "error": repr(exc)})
+        rec["children"] = kids
+    except Exception as exc:  # noqa: BLE001
+        rec["children_error"] = repr(exc)
+    rec["pre_exit_time"] = time.time()
+    save()
+    print("SNAP", json.dumps({"non_daemon_threads": rec["non_daemon_threads"], "children": rec.get("children"),
+                              "atexit_callbacks": rec.get("atexit_callbacks"), "error": rec.get("error")},
+                             default = str)[:3000], flush = True)
+    fh = open(out / "faulthandler.txt", "w", encoding = "utf-8")
+    faulthandler.dump_traceback_later(30, repeat = True, file = fh)
+    atexit.register(mark, "atexit_first")  # registered last, runs first
+    mark("pre_exit")
+    print("DONE", a.mode, flush = True)
+    if a.mode == "os_exit":
+        os._exit(0)
+    if a.mode == "raise":
+        raise RuntimeError("exit_probe: deliberate uncaught exception after the render")
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
