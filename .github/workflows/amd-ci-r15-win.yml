@@ -41,7 +41,7 @@ permissions:
 
 env:
   PR: "20425"
-  ITEMS: "smoke"
+  ITEMS: "full"
   UPSTREAM: "https://github.com/unslothai/unsloth"
   # Set to "1" for a PR already merged: compares the merge commit to its parent.
   MERGED: "1"
@@ -184,6 +184,23 @@ jobs:
             Tee-Object -FilePath "$env:AMD_CI_WORK\out\moss\moss.log" | Select-Object -Last 20 | Out-String | Write-Host
           Write-Host "moss exit $LASTEXITCODE"
           Get-Content "$env:AMD_CI_WORK\out\moss\moss.json" -Encoding UTF8 | Select-Object -First 60 | Out-String | Write-Host
+          exit 0
+
+      - name: "r15-neon9#2: sd.cpp Vulkan FA backport A/B (Z-Image-Turbo)"
+        if: always()
+        timeout-minutes: 150
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out\sdvk" | Out-Null
+          $extra = @()
+          if ($env:ITEMS -eq "smoke") { $extra = @("--size", "512", "--steps", "2", "--order", "AB") }
+          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\amd_ci\probes\r15\sdvk_probe.py" --os windows `
+            --work "$env:AMD_CI_WORK\sdvk" --out "$env:AMD_CI_WORK\out\sdvk\sdvk.json" `
+            --patch "$env:GITHUB_WORKSPACE\amd_ci\patches\0075-ggml-vulkan-fa-cm1-rdna-flip.patch" @extra *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\sdvk\sdvk.log" | Select-Object -Last 25 | Out-String | Write-Host
+          Write-Host "sdvk exit $LASTEXITCODE"
+          Get-ChildItem -Path "$env:AMD_CI_WORK\sdvk" -Recurse -Filter *.png -ErrorAction SilentlyContinue |
+            Select-Object -First 20 | Copy-Item -Destination "$env:AMD_CI_WORK\out\sdvk" -ErrorAction SilentlyContinue
           exit 0
 
       - name: Stop leftover child processes
