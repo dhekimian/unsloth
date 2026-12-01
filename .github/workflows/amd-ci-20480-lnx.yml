@@ -1,0 +1,150 @@
+name: "AMD CI (Linux gfx1151): issue 20480 control, Inkling-2-Mini UD-Q8_K_XL on the ROCm llama-server b12827"
+
+# The Linux ROCm control for the Windows reproduction: the same Studio release (v0.1.926-beta), llama.cpp prebuilt
+# (b12827-mix-034de92, ROCm gfx1151), model, context, and chat workload, driven by the same repro/driver.py.
+# The job stays green whatever the scenarios find; read SUMMARY.md and results.json in the artifact.
+
+on:
+  push:
+    branches: [amd-ci-20480-lnx]
+
+permissions:
+  contents: read
+
+env:
+  STUDIO_TAG: "v0.1.926-beta"
+  LLAMA_TAG: "b12827"
+  LLAMA_RELEASE: "b12827-mix-034de92"
+  ROCM_GFX: "gfx1151"
+  MODEL_REPO: "unsloth/Inkling-2-Mini-GGUF"
+  MODEL_FILE: "Inkling-2-Mini-UD-Q8_K_XL.gguf"
+  MODEL_VARIANT: "UD-Q8_K_XL"
+  HF_HUB_DISABLE_XET: "1"
+
+jobs:
+  linux:
+    name: "Linux ROCm gfx1151"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 420
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Host facts and work root
+        run: |
+          set +e
+          W="$RUNNER_TEMP/r20480"
+          mkdir -p "$W"/{out,hf,tmp}
+          {
+            echo "R_WORK=$W"
+            echo "UNSLOTH_STUDIO_HOME=$W/studio"
+            echo "HF_HOME=$W/hf"
+            echo "TMPDIR=$W/tmp"
+            echo "UV_CACHE_DIR=$W/uvcache"
+          } >> "$GITHUB_ENV"
+          echo "machine=$(uname -n)"; uname -r
+          lscpu | grep -E "Model name|^CPU\(s\)"
+          free -g | head -2
+          df -h "$W" | tail -1
+          lspci -nn | grep -iE "vga|display" || true
+          for c in /sys/class/drm/card[0-9]; do
+            echo "$c vendor=$(cat $c/device/vendor 2>/dev/null) device=$(cat $c/device/device 2>/dev/null) vram_total=$(( $(cat $c/device/mem_info_vram_total 2>/dev/null || echo 0) / 1048576 ))MiB gtt_total=$(( $(cat $c/device/mem_info_gtt_total 2>/dev/null || echo 0) / 1048576 ))MiB busy=$(cat $c/device/gpu_busy_percent 2>/dev/null)%"
+          done
+          cat /sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null | grep -E "gfx_target_version|device_id" | sort -u
+          ls -l /dev/kfd /dev/dri/render* 2>&1 | head -5
+          ls -d /opt/rocm* 2>/dev/null || echo "no /opt/rocm"
+          echo "PAL_DISABLE_SDMA=[${PAL_DISABLE_SDMA:-}] AMD_SERIALIZE_COPY=[${AMD_SERIALIZE_COPY:-}] HIP_VISIBLE_DEVICES=[${HIP_VISIBLE_DEVICES:-}]"
+          pgrep -a "llama-server|sd-server" || echo "no llama-server or sd-server running before the job"
+          exit 0
+
+      - name: Clone Unsloth at the reported release
+        timeout-minutes: 15
+        run: |
+          set -e
+          git clone --quiet --depth 1 --branch "$STUDIO_TAG" https://github.com/unslothai/unsloth "$R_WORK/unsloth"
+          git -C "$R_WORK/unsloth" log -1 --format="%H %cd %s"
+
+      - name: Install Studio (ROCm llama.cpp prebuilt pinned)
+        timeout-minutes: 90
+        run: |
+          set +e
+          export UNSLOTH_LLAMA_TAG="$LLAMA_TAG" UNSLOTH_LLAMA_RELEASE_TAG="$LLAMA_RELEASE" UNSLOTH_LLAMA_CPP_BACKEND=rocm
+          # the runners' uv index is a PyPI mirror that lags new releases
+          export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
+          cd "$R_WORK/unsloth"
+          bash install.sh --local > "$R_WORK/out/studio_install.log" 2>&1
+          rc=$?
+          tail -70 "$R_WORK/out/studio_install.log"
+          echo "install.sh exit $rc"
+          V=""
+          for c in "$UNSLOTH_STUDIO_HOME"/unsloth_studio "$UNSLOTH_STUDIO_HOME"/.venv_t5_*; do
+            [ -x "$c/bin/python" ] && { V="$c"; break; }
+          done
+          [ -n "$V" ] || { echo "FATAL: no Studio venv (installer exit $rc)"; exit 1; }
+          echo "R_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" -m pip install -q psutil huggingface_hub 2>&1 | tail -3
+          "$V/bin/python" "$GITHUB_WORKSPACE/repro/venv_info.py"
+          exit 0
+
+      - name: llama.cpp build (b12827 ROCm required)
+        timeout-minutes: 30
+        run: |
+          set +e
+          helper="$R_WORK/unsloth/studio/install_llama_prebuilt.py"
+          main="$UNSLOTH_STUDIO_HOME/llama.cpp"
+          show() { "$R_PY" -c "import json,sys; j=json.load(open(sys.argv[1])); print('  release_tag=%s backend=%s asset=%s source_commit=%s gfx=%s' % (j.get('release_tag'), j.get('backend'), j.get('asset'), j.get('source_commit_short'), j.get('gfx_target')))" "$1/UNSLOTH_PREBUILT_INFO.json" 2>/dev/null || echo "  $1: no UNSLOTH_PREBUILT_INFO.json"; }
+          ok() { "$R_PY" -c "import json,sys,os; j=json.load(open(sys.argv[1])); sys.exit(0 if j.get('release_tag')==os.environ['LLAMA_RELEASE'] and 'rocm' in str(j.get('asset')) else 1)" "$1/UNSLOTH_PREBUILT_INFO.json" 2>/dev/null; }
+          show "$main"
+          if ! ok "$main"; then
+            echo "installer did not leave $LLAMA_RELEASE ROCm in place; installing it with the helper"
+            "$R_PY" "$helper" --install-dir "$main" --llama-tag "$LLAMA_TAG" --published-release-tag "$LLAMA_RELEASE" --llama-backend rocm --rocm-gfx "$ROCM_GFX" 2>&1 | tail -25
+            show "$main"
+          fi
+          ok "$main" || { echo "FATAL: the Linux ROCm llama.cpp prebuilt $LLAMA_RELEASE could not be provisioned"; exit 1; }
+          exe="$(find "$main" -name llama-server -type f | head -1)"
+          [ -n "$exe" ] || exe="$main/llama-server"
+          echo "== $exe"
+          d="$(dirname "$(readlink -f "$exe")")"
+          LD_LIBRARY_PATH="$d:${LD_LIBRARY_PATH:-}" "$exe" --version 2>&1 | head -6
+          LD_LIBRARY_PATH="$d:${LD_LIBRARY_PATH:-}" "$exe" --list-devices 2>&1 | tail -12
+          ls -la "$d" | grep -iE "amdhip|ggml-hip|rocblas|hipblas|ggml-vulkan|amd_comgr" | awk '{print "  " $9, $5, "bytes"}'
+          exit 0
+
+      - name: Download the model
+        timeout-minutes: 90
+        run: |
+          set +e
+          "$R_PY" "$GITHUB_WORKSPACE/repro/fetch_model.py" > "$R_WORK/out/fetch_model.log" 2>&1
+          tail -6 "$R_WORK/out/fetch_model.log"
+          line="$(grep '^MODEL_PATH=' "$R_WORK/out/fetch_model.log" | tail -1)"
+          [ -n "$line" ] || { echo "FATAL: model download failed"; exit 1; }
+          echo "$line" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: Scenarios
+        timeout-minutes: 240
+        run: |
+          set +e
+          "$R_PY" -u "$GITHUB_WORKSPACE/repro/driver.py" --scenarios "$GITHUB_WORKSPACE/repro/scenarios.json" \
+            --out "$R_WORK/out/run" --repo "$R_WORK/unsloth" --home "$UNSLOTH_STUDIO_HOME" --python "$R_PY" \
+            --llama "b12827=$UNSLOTH_STUDIO_HOME/llama.cpp" \
+            --model-repo "$MODEL_REPO" --variant "$MODEL_VARIANT" --model-path "$MODEL_PATH" \
+            --ctx 32768 --max-tokens 1024 --abort-on-first-setup-failure 2>&1 | tee "$R_WORK/out/driver.log"
+          rc=${PIPESTATUS[0]}
+          echo "driver exit $rc"
+          exit "$rc"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue-20480-linux
+          path: ${{ env.R_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Free the work root
+        if: always()
+        run: |
+          set +e
+          rm -rf "${R_WORK:?}/hf" "${R_WORK:?}/studio" "${R_WORK:?}/unsloth" "${R_WORK:?}/uvcache" "${R_WORK:?}/tmp"
+          exit 0
