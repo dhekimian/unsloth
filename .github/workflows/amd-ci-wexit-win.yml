@@ -165,7 +165,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: "Arms: launch mode x exit mode x kill switches, hard limit per arm"
-        timeout-minutes: 260
+        timeout-minutes: 300
         run: |
           $ErrorActionPreference = "Continue"
           $env:HF_XET_HIGH_PERFORMANCE = "1"
@@ -203,8 +203,21 @@ jobs:
               if ($pyPid -and -not $pyGoneAt -and -not (Get-Process -Id $pyPid -ErrorAction SilentlyContinue)) { $pyGoneAt = $now }
               $ended = if ($tee) { $job.State -ne "Running" } else { $proc.HasExited }
               if ($ended) { $endedAt = $now; break }
-              if ($preAt -and ($now - $preAt).TotalSeconds -gt 240) { break }
+              if ($preAt -and ($now - $preAt).TotalSeconds -gt 150) { break }
               if (($now - $t0).TotalSeconds -gt 2400) { break }
+            }
+            if ($pyPid -and (Get-Process -Id $pyPid -ErrorAction SilentlyContinue)) {
+              # Hung: which native threads are left, where they started, and whether it spins.
+              $gp = Get-Process -Id $pyPid
+              $mods = @(try { $gp.Modules | ForEach-Object { [pscustomobject]@{n = $_.ModuleName; b = [int64]$_.BaseAddress; e = [int64]$_.BaseAddress + $_.ModuleMemorySize} } } catch { Write-Host "  modules: $_" })
+              $c1 = $gp.TotalProcessorTime.TotalSeconds; Start-Sleep -Seconds 10; $gp.Refresh(); $c2 = $gp.TotalProcessorTime.TotalSeconds
+              Write-Host "  HUNG pid=$pyPid cpu_s_in_10s=$([Math]::Round($c2 - $c1, 2)) threads=$($gp.Threads.Count) modules=$($mods.Count) ws_mb=$([Math]::Round($gp.WorkingSet64 / 1MB))"
+              foreach ($t in $gp.Threads) {
+                $sa = [int64]$t.StartAddress; $m = $mods | Where-Object { $sa -ge $_.b -and $sa -lt $_.e } | Select-Object -First 1
+                $wr = try { "$($t.WaitReason)" } catch { "-" }
+                $off = if ($m) { "{0}+0x{1:x}" -f $m.n, ($sa - $m.b) } else { "0x{0:x}" -f $sa }
+                Write-Host ("  thread {0} {1} wait={2} start={3} cpu_s={4}" -f $t.Id, $t.ThreadState, $wr, $off, [Math]::Round($t.TotalProcessorTime.TotalSeconds, 2))
+              }
             }
             $alive = @(Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t0 -and $_.ProcessId -ne $PID } |
               ForEach-Object { [ordered]@{pid = $_.ProcessId; ppid = $_.ParentProcessId; name = $_.Name; exe = $_.ExecutablePath;
@@ -231,10 +244,14 @@ jobs:
             Start-Sleep -Seconds 5
           }
           $r2 = @("--renders", "2", "--size", "1024", "--steps", "12")
-          Run-Arm "R1_tee_os_exit_assert" $true (@("--mode", "os_exit") + $r2) $false
-          Run-Arm "R2_tee_exit_assert" $true (@("--mode", "exit") + $r2) $false
-          Run-Arm "R3_file_os_exit_assert" $false (@("--mode", "os_exit") + $r2) $false
-          Run-Arm "R4_tee_os_exit_assert_again" $true (@("--mode", "os_exit") + $r2) $false
+          foreach ($n in 1..4) {
+            Run-Arm "T$($n)_tee_os_exit_assert" $true (@("--mode", "os_exit") + $r2) $false
+            Run-Arm "X$($n)_tee_terminate_assert" $true (@("--mode", "terminate") + $r2) $false
+          }
+          foreach ($n in 1..2) {
+            Run-Arm "F$($n)_file_os_exit_assert" $false (@("--mode", "os_exit") + $r2) $false
+            Run-Arm "S$($n)_tee_sync_os_exit_assert" $true (@("--mode", "os_exit", "--sync", "1") + $r2) $false
+          }
           exit 0
 
       - name: Stop leftover child processes

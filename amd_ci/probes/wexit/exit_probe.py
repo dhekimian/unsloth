@@ -27,12 +27,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", required = True)
     ap.add_argument("--out-dir", required = True)
-    ap.add_argument("--mode", choices = ("exit", "os_exit", "raise"), default = "exit")
+    ap.add_argument("--mode", choices = ("exit", "os_exit", "raise", "terminate"), default = "exit")
     ap.add_argument("--load", type = int, default = 1)
     ap.add_argument("--unload", type = int, default = 0)
     ap.add_argument("--steps", type = int, default = 8)
     ap.add_argument("--size", type = int, default = 768)
     ap.add_argument("--renders", type = int, default = 1)
+    ap.add_argument("--sync", type = int, default = 0)
     a = ap.parse_args()
     for k in [k for k in os.environ if "TOKEN" in k]:
         os.environ.pop(k, None)
@@ -133,7 +134,22 @@ def main() -> None:
     faulthandler.dump_traceback_later(30, repeat = True, file = fh)
     atexit.register(mark, "atexit_first")  # registered last, runs first
     mark("pre_exit")
+    if a.sync:
+        try:
+            import torch
+
+            torch.cuda.synchronize()
+            mark("synced")
+        except Exception as exc:  # noqa: BLE001
+            mark(f"sync_failed {exc!r}"[:200])
     print("DONE", a.mode, flush = True)
+    if a.mode == "terminate" and sys.platform == "win32":
+        import ctypes
+
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        k32.TerminateProcess(k32.GetCurrentProcess(), 0)
     if a.mode == "os_exit":
         os._exit(0)
     if a.mode == "raise":
