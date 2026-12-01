@@ -1,0 +1,11 @@
+[
+ {"id": "W1-studio-default", "kind": "studio", "reps": 3, "note": "Studio as released: its PAL defaults reach the llama-server child"},
+ {"id": "W2-studio-child-unset", "kind": "studio", "reps": 3, "strip_child": "PAL_DISABLE_SDMA,AMD_SERIALIZE_COPY", "note": "both variables removed from the llama-server child only"},
+ {"id": "W3-studio-explicit-zero", "kind": "studio", "reps": 2, "env_set": {"PAL_DISABLE_SDMA": "0", "AMD_SERIALIZE_COPY": "0"}, "note": "explicit 0 for both, set before Studio starts"},
+ {"id": "W4-studio-only-serialize-copy", "kind": "studio", "reps": 2, "strip_child": "PAL_DISABLE_SDMA", "note": "child keeps AMD_SERIALIZE_COPY=3 only"},
+ {"id": "W5-studio-only-pal-sdma", "kind": "studio", "reps": 2, "strip_child": "AMD_SERIALIZE_COPY", "note": "child keeps PAL_DISABLE_SDMA=1 only"},
+ {"id": "W6-manual-unset", "kind": "direct", "reps": 2, "note": "the reporter's manual launch: -ngl 99 -fa on -c 32768 -np 4, variables unset"},
+ {"id": "W7-manual-pal-defaults", "kind": "direct", "reps": 2, "env_set": {"PAL_DISABLE_SDMA": "1", "AMD_SERIALIZE_COPY": "3"}, "note": "the manual launch with Studio's two values"},
+ {"id": "W8-replay-studio-argv-unset", "kind": "direct", "reps": 2, "argv": "studio", "note": "Studio's own llama-server arguments outside Studio, variables unset"},
+ {"id": "W9-studio-default-b12855", "kind": "studio", "reps": 2, "llama": "b12855", "note": "Studio as released on the newer engine build"}
+]

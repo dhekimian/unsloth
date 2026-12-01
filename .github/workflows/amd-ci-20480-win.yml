@@ -1,0 +1,171 @@
+name: "AMD CI (Windows gfx1151): issue 20480 reproduction, Inkling-2-Mini UD-Q8_K_XL on the ROCm llama-server b12827"
+
+# Installs Unsloth Studio v0.1.926-beta with the ROCm llama.cpp prebuilt b12827-mix-034de92, then repro/driver.py
+# loads unsloth/Inkling-2-Mini-GGUF (UD-Q8_K_XL, context 32768, speculation off) through the Studio API and runs a
+# chat workload per scenario in repro/scenarios.json. Every attempt records the llama-server child's command line,
+# PAL_DISABLE_SDMA / AMD_SERIALIZE_COPY, loaded GPU libraries, exit code, tokens generated and the native log tail.
+# The job stays green whatever the scenarios find; read SUMMARY.md and results.json in the artifact.
+
+on:
+  push:
+    branches: [amd-ci-20480-win]
+
+permissions:
+  contents: read
+
+env:
+  STUDIO_TAG: "v0.1.926-beta"
+  LLAMA_TAG: "b12827"
+  LLAMA_RELEASE: "b12827-mix-034de92"
+  LLAMA_TAG_B: "b12855"
+  LLAMA_RELEASE_B: "b12855-mix-86f7dbf"
+  ROCM_GFX: "gfx1151"
+  MODEL_REPO: "unsloth/Inkling-2-Mini-GGUF"
+  MODEL_FILE: "Inkling-2-Mini-UD-Q8_K_XL.gguf"
+  MODEL_VARIANT: "UD-Q8_K_XL"
+  HF_HUB_DISABLE_XET: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  windows:
+    name: "Windows ROCm (HIP) gfx1151"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 480
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Host facts and work root
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = Join-Path $env:RUNNER_TEMP "r20480"
+          New-Item -ItemType Directory -Force -Path $W, "$W\out", "$W\hf" | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "R_WORK=$W" -Encoding ascii
+          Add-Content -Path $env:GITHUB_ENV -Value "UNSLOTH_STUDIO_HOME=$W\studio" -Encoding ascii
+          Add-Content -Path $env:GITHUB_ENV -Value "HF_HOME=$W\hf" -Encoding ascii
+          Write-Host "machine=$env:COMPUTERNAME"
+          Get-CimInstance Win32_OperatingSystem | ForEach-Object { Write-Host "OS: $($_.Caption) $($_.Version) RAM $([math]::Round($_.TotalVisibleMemorySize/1MB)) GiB" }
+          Get-CimInstance Win32_VideoController | ForEach-Object { Write-Host "GPU: $($_.Name) driver $($_.DriverVersion) status $($_.Status) pnp $($_.PNPDeviceID)" }
+          Get-CimInstance Win32_Processor | ForEach-Object { Write-Host "CPU: $($_.Name)" }
+          Get-PSDrive -PSProvider FileSystem | ForEach-Object { Write-Host "drive $($_.Name) free $([math]::Round($_.Free/1GB)) GB" }
+          Write-Host "HIP_PATH=[$env:HIP_PATH] ROCM_PATH=[$env:ROCM_PATH] PAL_DISABLE_SDMA=[$env:PAL_DISABLE_SDMA] AMD_SERIALIZE_COPY=[$env:AMD_SERIALIZE_COPY]"
+          foreach ($b in @("git", "amd-smi", "hipinfo", "python", "uv")) {
+            $c = Get-Command $b -ErrorAction SilentlyContinue
+            if ($c) { Write-Host ("{0,-10} {1}" -f $b, $c.Source) } else { Write-Host ("{0,-10} MISSING" -f $b) }
+          }
+          Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "llama-server|sd-server" } | ForEach-Object { Write-Host "pre-existing process: $($_.ProcessName) $($_.Id)" }
+          exit 0
+
+      - name: Clone Unsloth at the reported release
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Continue"
+          git clone --quiet --depth 1 --branch $env:STUDIO_TAG https://github.com/unslothai/unsloth "$env:R_WORK\unsloth"
+          if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: clone failed"; exit 1 }
+          git -C "$env:R_WORK\unsloth" log -1 --format="%H %cd %s"
+          exit 0
+
+      - name: Install Studio (ROCm llama.cpp prebuilt pinned)
+        timeout-minutes: 90
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:UNSLOTH_LLAMA_TAG = $env:LLAMA_TAG
+          $env:UNSLOTH_LLAMA_RELEASE_TAG = $env:LLAMA_RELEASE
+          $env:UNSLOTH_LLAMA_CPP_BACKEND = "rocm"
+          Push-Location "$env:R_WORK\unsloth"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File ".\install.ps1" --local --skip-autostart --no-rollback *>&1 |
+            Tee-Object -FilePath "$env:R_WORK\out\studio_install.log" | Select-Object -Last 70 | Out-String | Write-Host
+          $irc = $LASTEXITCODE
+          Pop-Location
+          Write-Host "install.ps1 exit $irc"
+          $py = "$env:UNSLOTH_STUDIO_HOME\unsloth_studio\Scripts\python.exe"
+          if (-not (Test-Path -LiteralPath $py)) { Write-Host "FATAL: no Studio venv at $py (installer exit $irc)"; exit 1 }
+          Add-Content -Path $env:GITHUB_ENV -Value "R_PY=$py" -Encoding ascii
+          & $py -m pip install -q psutil huggingface_hub *>&1 | Select-Object -Last 3 | Out-String | Write-Host
+          & $py "$env:GITHUB_WORKSPACE\repro\venv_info.py"
+          exit 0
+
+      - name: llama.cpp builds (b12827 ROCm required, b12855 ROCm for the build comparison)
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference = "Continue"
+          $helper = "$env:R_WORK\unsloth\studio\install_llama_prebuilt.py"
+          $main = "$env:UNSLOTH_STUDIO_HOME\llama.cpp"
+          function Show-Info($dir) {
+            $info = Join-Path $dir "UNSLOTH_PREBUILT_INFO.json"
+            if (Test-Path -LiteralPath $info) {
+              $j = Get-Content $info -Raw -Encoding UTF8 | ConvertFrom-Json
+              Write-Host "  $dir => release_tag=$($j.release_tag) backend=$($j.backend) asset=$($j.asset) source_commit=$($j.source_commit_short) gfx=$($j.gfx_target)"
+              return $j
+            }
+            Write-Host "  $dir => no UNSLOTH_PREBUILT_INFO.json"
+            return $null
+          }
+          $j = Show-Info $main
+          if (-not $j -or $j.release_tag -ne $env:LLAMA_RELEASE -or "$($j.asset)" -notmatch "rocm") {
+            Write-Host "installer did not leave $env:LLAMA_RELEASE ROCm in place; installing it with the helper"
+            & $env:R_PY $helper --install-dir $main --llama-tag $env:LLAMA_TAG --published-release-tag $env:LLAMA_RELEASE --llama-backend rocm --rocm-gfx $env:ROCM_GFX *>&1 | Select-Object -Last 25 | Out-String | Write-Host
+            $j = Show-Info $main
+          }
+          if (-not $j -or $j.release_tag -ne $env:LLAMA_RELEASE -or "$($j.asset)" -notmatch "rocm") {
+            Write-Host "FATAL: the Windows ROCm (HIP) llama.cpp prebuilt $env:LLAMA_RELEASE could not be provisioned"
+            exit 1
+          }
+          $second = "$env:R_WORK\llama-b12855"
+          & $env:R_PY $helper --install-dir $second --llama-tag $env:LLAMA_TAG_B --published-release-tag $env:LLAMA_RELEASE_B --llama-backend rocm --rocm-gfx $env:ROCM_GFX *>&1 | Select-Object -Last 8 | Out-String | Write-Host
+          $null = Show-Info $second
+          foreach ($d in @($main, $second)) {
+            $exe = Get-ChildItem -Path $d -Recurse -Filter "llama-server.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { Write-Host "  no llama-server.exe under $d"; continue }
+            Write-Host "== $($exe.FullName)"
+            $old = $env:PATH
+            $env:PATH = "$($exe.DirectoryName);$env:PATH"
+            & $exe.FullName --version *>&1 | Select-Object -First 6 | Out-String | Write-Host
+            & $exe.FullName --list-devices *>&1 | Select-Object -Last 12 | Out-String | Write-Host
+            $env:PATH = $old
+            Get-ChildItem -Path $exe.DirectoryName -Filter "*.dll" | Where-Object { $_.Name -match "amdhip|ggml-hip|rocblas|hipblas|ggml-vulkan|amd_comgr" } | ForEach-Object { Write-Host ("  {0,-34} {1,12} bytes" -f $_.Name, $_.Length) }
+          }
+          exit 0
+
+      - name: Download the model
+        timeout-minutes: 90
+        run: |
+          $ErrorActionPreference = "Continue"
+          $out = & $env:R_PY "$env:GITHUB_WORKSPACE\repro\fetch_model.py" 2>&1
+          $out | Select-Object -Last 6 | Out-String | Write-Host
+          $line = $out | Where-Object { "$_" -like "MODEL_PATH=*" } | Select-Object -Last 1
+          if (-not $line) { Write-Host "FATAL: model download failed"; exit 1 }
+          Add-Content -Path $env:GITHUB_ENV -Value "$line" -Encoding ascii
+          exit 0
+
+      - name: Scenarios
+        timeout-minutes: 300
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:R_PY -u "$env:GITHUB_WORKSPACE\repro\driver.py" --scenarios "$env:GITHUB_WORKSPACE\repro\scenarios.json" `
+            --out "$env:R_WORK\out\run" --repo "$env:R_WORK\unsloth" --home "$env:UNSLOTH_STUDIO_HOME" --python "$env:R_PY" `
+            --llama "b12827=$env:UNSLOTH_STUDIO_HOME\llama.cpp" --llama "b12855=$env:R_WORK\llama-b12855" `
+            --model-repo $env:MODEL_REPO --variant $env:MODEL_VARIANT --model-path "$env:MODEL_PATH" `
+            --ctx 32768 --max-tokens 1024 --abort-on-first-setup-failure *>&1 | Tee-Object -FilePath "$env:R_WORK\out\driver.log"
+          Write-Host "driver exit $LASTEXITCODE"
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue-20480-windows
+          path: ${{ env.R_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Free the work root
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($env:R_WORK) } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+          Start-Sleep -Seconds 3
+          Remove-Item -Recurse -Force "$env:R_WORK\hf", "$env:R_WORK\studio", "$env:R_WORK\unsloth", "$env:R_WORK\llama-b12855" -ErrorAction SilentlyContinue
+          exit 0
