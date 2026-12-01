@@ -63,8 +63,9 @@ jobs:
     name: "r16 sd.cpp MMQ fold on Windows (non-Docker)"
     runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
     timeout-minutes: 360
+    # No shared group: one job per Windows runner (separate machines), and the shared group kept evicting this run.
     concurrency:
-      group: amd-ci-strix-halo-windows-gpu
+      group: amd-ci-r16-sd-win-gpu
       cancel-in-progress: false
     defaults:
       run:
