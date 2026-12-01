@@ -1,6 +1,6 @@
 name: "AMD CI wexit (Windows gfx1151): does a Studio diffusion process exit after its last line"
 
-# One tree (main b92d55a6a3). Arms differ in how the process is launched (PowerShell Tee pipeline vs Start-Process
+# One tree (main be364b498a: before #20548, so the second MOSS render hits the stride assert, as in the hung runs). Arms differ in how the process is launched (PowerShell Tee pipeline vs Start-Process
 # with file redirects) and how it exits (sys.exit, os._exit, uncaught exception). No secret is referenced; public repos.
 
 # Generated from amd_ci/templates/workflow_windows.yml by scaffold.py --windows.
@@ -40,7 +40,7 @@ permissions:
   contents: read
 
 env:
-  BASE_SHA: "b92d55a6a3264ff8435960c40acb21fcd3722d8e"
+  BASE_SHA: "be364b498a650c5c5fd3724bdec56be94ef6e8ca"
   UPSTREAM: "https://github.com/unslothai/unsloth"
   # Set to "1" for a PR already merged: compares the merge commit to its parent.
   MERGED: "1"
@@ -220,7 +220,7 @@ jobs:
             Write-Host "ARM $name tee=$tee switches=$switches extra=[$($extra -join ' ')] pre_exit=$([bool]$preAt) python_gone_after=$($post.python_gone_s_after_pre_exit)s step_ended_after=$($post.step_ended_s_after_pre_exit)s python_alive=$($post.python_alive_at_check)"
             $alive | ForEach-Object { Write-Host "  alive: $($_.pid) ppid=$($_.ppid) $($_.name) $($_.exe) :: $($_.cmd)" }
             if (Test-Path "$o\markers.txt") { Get-Content "$o\markers.txt" -Encoding UTF8 | ForEach-Object { Write-Host "  marker: $_" } }
-            if (Test-Path "$o\arm.log") { Select-String -Path "$o\arm.log" -Pattern "^(SNAP|DONE)" | ForEach-Object { Write-Host "  $($_.Line.Substring(0, [Math]::Min(1500, $_.Line.Length)))" } }
+            if (Test-Path "$o\arm.log") { Select-String -Path "$o\arm.log" -Pattern "^(SNAP|DONE|RENDER)" | ForEach-Object { Write-Host "  $($_.Line.Substring(0, [Math]::Min(1500, $_.Line.Length)))" } }
             # Cleanup: everything this arm started, so the next arm starts clean.
             # Kill only the python process and its descendants (ppid closure; orphans keep their dead parent's id).
             $tree = @{}; if ($pyPid) { $tree[$pyPid] = $true }
@@ -230,12 +230,11 @@ jobs:
             if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
             Start-Sleep -Seconds 5
           }
-          Run-Arm "A0_tee_noload_exit" $true @("--load", "0", "--mode", "exit") $false
-          Run-Arm "A1_tee_os_exit" $true @("--mode", "os_exit") $false
-          Run-Arm "A2_file_os_exit" $false @("--mode", "os_exit") $false
-          Run-Arm "A3_tee_unload_exit" $true @("--mode", "exit", "--unload", "1") $false
-          Run-Arm "A4_tee_raise" $true @("--mode", "raise") $false
-          Run-Arm "A5_tee_os_exit_switches" $true @("--mode", "os_exit") $true
+          $r2 = @("--renders", "2", "--size", "1024", "--steps", "12")
+          Run-Arm "R1_tee_os_exit_assert" $true (@("--mode", "os_exit") + $r2) $false
+          Run-Arm "R2_tee_exit_assert" $true (@("--mode", "exit") + $r2) $false
+          Run-Arm "R3_file_os_exit_assert" $false (@("--mode", "os_exit") + $r2) $false
+          Run-Arm "R4_tee_os_exit_assert_again" $true (@("--mode", "os_exit") + $r2) $false
           exit 0
 
       - name: Stop leftover child processes

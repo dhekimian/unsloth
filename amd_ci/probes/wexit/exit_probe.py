@@ -32,6 +32,7 @@ def main() -> None:
     ap.add_argument("--unload", type = int, default = 0)
     ap.add_argument("--steps", type = int, default = 8)
     ap.add_argument("--size", type = int, default = 768)
+    ap.add_argument("--renders", type = int, default = 1)
     a = ap.parse_args()
     for k in [k for k in os.environ if "TOKEN" in k]:
         os.environ.pop(k, None)
@@ -76,12 +77,20 @@ def main() -> None:
                     raise TimeoutError(str(p))
                 time.sleep(0.5)
             rec["load_s"] = round(time.perf_counter() - t0, 1)
-            t = time.perf_counter()
-            res = eng.generate(prompt = "a red fox sitting in fresh snow at golden hour", seed = 7,
-                               width = a.size, height = a.size, steps = a.steps, guidance = 2.5)
-            torch.cuda.synchronize()
-            rec["render_s"] = round(time.perf_counter() - t, 1)
-            rec["render_ok"] = bool(res.get("images"))
+            prompts = ["a red fox sitting in fresh snow at golden hour",
+                       "a cluttered watchmaker's workbench under a desk lamp, brass gears, macro photo"]
+            rec["renders"] = []
+            for r in range(a.renders):
+                t = time.perf_counter()
+                try:
+                    res = eng.generate(prompt = prompts[r % 2], seed = 20261201, width = a.size, height = a.size,
+                                       steps = a.steps, guidance = 2.5)
+                    torch.cuda.synchronize()
+                    rec["renders"].append({"r": r, "ok": bool(res.get("images")), "s": round(time.perf_counter() - t, 1)})
+                except Exception as exc:  # noqa: BLE001 - the stride assert of the hung runs is caught like theirs
+                    rec["renders"].append({"r": r, "ok": False, "error": repr(exc)[:300]})
+                print("RENDER", json.dumps(rec["renders"][-1]), flush = True)
+            rec["render_ok"] = all(x["ok"] for x in rec["renders"])
             if a.unload:
                 t = time.perf_counter()
                 eng.unload()
