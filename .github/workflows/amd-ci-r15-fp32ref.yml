@@ -1,0 +1,132 @@
+name: "AMD CI r15 fp32ref (Linux gfx1151): LTX-2.5 VAE decode, MIOpen bf16 vs Triton bf16 vs fp32 reference"
+
+# Accuracy only. No secret is referenced; the VAE comes from the public unsloth/LTX-2.5-FP8 repo with token=False.
+# Studio main is installed with its own install.sh at BASE_SHA.
+#   item r15-neon4#1 follow-up: the same bf16 latent decoded by MIOpen bf16 (shipped), Triton conv3d bf16, MIOpen fp32
+#   on the GPU and ATen fp32 on the CPU; each bf16 arm compared to the fp32 references, plus run-to-run floors.
+
+on:
+  push:
+    branches: [amd-ci-r15-fp32ref]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  BASE_SHA: "555d40e1a641d103faa096182f70869467392573"
+  ITEMS: "full"
+
+jobs:
+
+  gpu:
+    name: "r15 items (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 300
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r15-lnx"
+
+      - name: Studio main checkout
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none "$UPSTREAM" "$AMD_CI_WORK/repo"
+          git -C "$AMD_CI_WORK/repo" worktree add -q --detach "$AMD_CI_WORK/states/head" "$BASE_SHA"
+          git -C "$AMD_CI_WORK/states/head" log -1 --format='%H %s'
+
+      - name: Environment and real gate
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          cd "$AMD_CI_WORK/states/head"
+          export UNSLOTH_STUDIO_HOME="$AMD_CI_WORK/studio"
+          echo "UNSLOTH_STUDIO_HOME=$UNSLOTH_STUDIO_HOME" >> "$GITHUB_ENV"
+          echo "HF_HOME=$AMD_CI_WORK/hf_home" >> "$GITHUB_ENV"
+          export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
+          set +e
+          bash install.sh --local 2>&1 | tail -15
+          rc=${PIPESTATUS[0]}
+          set -e
+          [ "$rc" -eq 0 ] || exit "$rc"
+          V=""
+          for c in "$UNSLOTH_STUDIO_HOME"/unsloth_studio "$UNSLOTH_STUDIO_HOME"/.venv_t5_*; do
+            [ -x "$c/bin/python" ] && { V="$c"; break; }
+          done
+          [ -n "$V" ] || { echo "FATAL: no Studio venv"; exit 1; }
+          echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" -c "import torch, diffusers; print('torch', torch.__version__, 'hip', torch.version.hip, 'diffusers', diffusers.__version__)"
+          "$V/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 --out "$AMD_CI_WORK/out/host.json"
+
+      - name: LTX-2.5 VAE fetch (public, token=False)
+        timeout-minutes: 30
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/ltx"
+          "$AMD_CI_PY" - "$AMD_CI_WORK/ltx_vae" <<'EOF' > "$AMD_CI_WORK/out/ltx/fetch.log" 2>&1
+          import sys, time
+          from huggingface_hub import snapshot_download
+          for i in range(5):
+              try:
+                  print(snapshot_download("unsloth/LTX-2.5-FP8", allow_patterns=["vae/*"], local_dir=sys.argv[1],
+                                          token=False, max_workers=8)); break
+              except Exception as e:
+                  print("retry", i, repr(e)[:300], flush=True); time.sleep(20)
+          else:
+              raise SystemExit(3)
+          EOF
+          echo "fetch rc=$?"; tail -3 "$AMD_CI_WORK/out/ltx/fetch.log"
+          exit 0
+
+      - name: "r15-neon4#1 fp32ref: decode the same latent seven ways"
+        timeout-minutes: 150
+        run: |
+          set +e
+          cd "$AMD_CI_WORK"
+          O="$AMD_CI_WORK/out/ltx"; P="$AMD_CI_WORK/pt"; mkdir -p "$O" "$P"
+          export TRITON_CACHE_DIR="$AMD_CI_WORK/triton_cache"
+          W="$GITHUB_WORKSPACE/amd_ci/probes/r15/ltx_fp32ref_worker.py"
+          B="$AMD_CI_WORK/states/head/studio/backend"
+          LAT="1,128,16,16,24"
+          for spec in fp32gpu:a stock:a triton:a stock:b triton:b fp32gpu:b fp32cpu:a; do
+            a=${spec%%:*}; r=${spec##*:}
+            timeout 3600 "$AMD_CI_PY" -u "$W" --backend "$B" --arm $a --vae-dir "$AMD_CI_WORK/ltx_vae" \
+              --latent "$LAT" --out "$O/${a}_${r}.json" --save "$P/${a}_${r}.pt" > "$O/${a}_${r}.log" 2>&1
+            echo "$a $r rc=$?"
+            "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print({k: d.get(k) for k in ('wrapped','param_dtype','decode1_s','decode2_s','counts2','inproc_bit_equal','inproc_max_abs','nonfinite','out_sha','error')})" "$O/${a}_${r}.json"
+          done
+          "$AMD_CI_PY" "$GITHUB_WORKSPACE/amd_ci/probes/r15/cmp_fp32ref.py" --dir "$P" --out "$O/cmp.json" > "$O/cmp.log" 2>&1
+          echo "cmp rc=$?"
+          "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); [print(k, v.get('clamped', v)) for k, v in d['pairs'].items()]" "$O/cmp.json"
+          rm -rf "$P"
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r15-lnx
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
