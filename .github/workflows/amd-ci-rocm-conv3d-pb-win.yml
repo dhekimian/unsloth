@@ -1,0 +1,307 @@
+name: "AMD CI rocm conv3d prebuild fault (Windows gfx1151): base vs head, LTX-2.5 VAE prebuild + decode, oracle sweep"
+
+# Windows port of the Linux job on branch amd-ci-rocm-conv3d-pb (run 46678394512): the same states, arms, order and
+# probes, so the JSON compares key for key. base = unslothai/unsloth main at BASE_SHA; head = base plus
+# amd_ci/rpb/fix.diff (int32 launch guard, prebuild child stops at a GPU fault and refuses that variant, LTX-2.x
+# default-on with its kill switch). No secret is referenced; the VAE comes from the public unsloth/LTX-2.5-FP8 repo with
+# token=False. Studio is installed once by its own install.ps1 --local at BASE_SHA; both states run on that venv (the
+# diff touches only studio/backend Python files).
+#
+# Windows specifics (amd_ci/README.md "Windows"): shell is `powershell` (5.1; no pwsh, no bash, no docker). There is no
+# `timeout` binary and PowerShell 5.1 `>` re-encodes native output to UTF-16, so every probe runs under
+# amd_ci/probes/rpb/run_t.py (timeout + process-tree kill + byte-exact log, rc printed); the inline `python -c` / grep
+# summaries live in amd_ci/probes/rpb/win_summary.py (5.1 mangles embedded double quotes in native arguments).
+# Per-probe timeouts and step timeouts are the Linux ones doubled (Windows compiles about 2x slower).
+
+on:
+  push:
+    branches: [amd-ci-rocm-conv3d-pb-win]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  BASE_SHA: "27d34286e9cf4bbcc484402580c9bb736aa67cc7"
+  PATCH_SHA256: "f969f78fc7bc791d151d1db5940fa5fa62acbd9bee7f6a147aba7263119bbfa4"
+
+jobs:
+
+  linux-control:
+    name: "rpb linux control (selector diagnosis)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 10
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - name: Report which machine answered
+        run: |
+          set +e
+          echo "control leg: the same selector with Linux in place of Windows"
+          echo "machine: $(uname -n)"
+          echo "If this job runs and the windows job stays queued, the Windows"
+          echo "selector matched no runner. If BOTH stay queued, the pool is busy."
+
+  windows:
+    name: "rocm conv3d prebuild Windows (exclusive GPU)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 360
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "rpb-win"
+
+      - name: Stop orphans of a cancelled earlier run
+        run: |
+          $ErrorActionPreference = "Continue"
+          # One job runs per runner, so a process living under this runner's temp dir belongs to a cancelled run and
+          # may still hold the GPU. An empty root never matches.
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | ForEach-Object { Write-Host "stopping orphan $($_.Id) $($_.Path) started $($_.StartTime)" }
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+          exit 0
+
+      - name: States (base, head = base + fix.diff)
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          $P = Join-Path $env:GITHUB_WORKSPACE "amd_ci\rpb\fix.diff"
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $P).Hash.ToLower()
+          if ($got -ne $env:PATCH_SHA256) { Write-Host "FATAL: fix.diff sha256 $got != $env:PATCH_SHA256"; exit 1 }
+          # LF checkout (the diff is LF; .gitattributes `* -text` on this branch) and long paths for deep trees.
+          git -c core.autocrlf=false -c core.longpaths=true clone -q --filter=blob:none "$env:UPSTREAM" "$W\repo"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C "$W\repo" config core.autocrlf false
+          git -C "$W\repo" config core.longpaths true
+          git -C "$W\repo" worktree add -q --detach "$W\states\base" "$env:BASE_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C "$W\repo" worktree add -q --detach "$W\states\head" "$env:BASE_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C "$W\states\head" apply --whitespace=nowarn "$P"
+          if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: git apply failed"; exit 1 }
+          git -C "$W\states\base" log -1 --format="base %H %s"
+          git -C "$W\states\head" diff --stat
+          New-Item -ItemType Directory -Force -Path "$W\out" | Out-Null
+          git -C "$W\states\head" diff --stat | Set-Content -Encoding UTF8 -Path "$W\out\head_diffstat.txt"
+          exit 0
+
+      - name: Environment and real gate
+        timeout-minutes: 120
+        run: |
+          $ErrorActionPreference = "Continue"
+          $ProgressPreference = "SilentlyContinue"
+          $W = $env:AMD_CI_WORK
+          $env:UNSLOTH_STUDIO_HOME = "$W\studio"
+          Add-Content -Path $env:GITHUB_ENV -Value "UNSLOTH_STUDIO_HOME=$env:UNSLOTH_STUDIO_HOME"
+          Add-Content -Path $env:GITHUB_ENV -Value "HF_HOME=$W\hf_home"
+          $env:UV_EXTRA_INDEX_URL = "https://pypi.org/simple"
+          $env:UNSLOTH_SKIP_AUTOSTART = "1"
+          $env:UNSLOTH_NONINTERACTIVE = "1"
+          Set-Location "$W\states\base"
+          # A child powershell: install.ps1 may `exit`, and its output is collected as text (UTF-8 file, no UTF-16).
+          $log = "$W\out\install.log"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --local *>&1 |
+            ForEach-Object { "$_" } | Set-Content -Encoding UTF8 -Path $log
+          $rc = $LASTEXITCODE
+          Get-Content -LiteralPath $log -Tail 25
+          Write-Host "install.ps1 rc=$rc"
+          if ($rc -ne 0) { exit $rc }
+          $V = $null
+          $cands = @(Join-Path $env:UNSLOTH_STUDIO_HOME "unsloth_studio")
+          $cands += @(Get-ChildItem -Directory -Path $env:UNSLOTH_STUDIO_HOME -Filter ".venv_t5_*" -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName })
+          foreach ($c in $cands) {
+            if (Test-Path -LiteralPath (Join-Path $c "Scripts\python.exe")) { $V = $c; break }
+          }
+          if ($null -eq $V) { Write-Host "FATAL: no Studio venv under $env:UNSLOTH_STUDIO_HOME"; exit 1 }
+          $py = Join-Path $V "Scripts\python.exe"
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
+          & $py -c "import torch, diffusers; print('torch', torch.__version__, 'hip', torch.version.hip, 'diffusers', diffusers.__version__)"
+          & $py -c "import triton; print('triton', triton.__version__, triton.__file__)"
+          if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: triton does not import; the Triton conv3d route cannot engage" }
+          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require rocm gpu `
+            --expect-arch gfx1151 --min-gpus 1 --out "$W\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          exit 0
+
+      - name: LTX-2.5 VAE fetch (public, token=False)
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          $R = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/run_t.py"
+          New-Item -ItemType Directory -Force -Path "$W\out\ltx" | Out-Null
+          & $env:AMD_CI_PY $R --timeout 3000 --log "$W\out\ltx\fetch.log" `
+            $env:AMD_CI_PY "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/fetch_vae.py" "$W\ltx_vae"
+          Write-Host "fetch rc=$LASTEXITCODE"
+          Get-Content -LiteralPath "$W\out\ltx\fetch.log" -Tail 3
+          exit 0
+
+      - name: "Unit tests on the real ROCm venv (base expects the new tests to fail, head to pass)"
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          $py = $env:AMD_CI_PY
+          $R = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/run_t.py"
+          $S = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/win_summary.py"
+          & $py -m pip --version *> $null
+          if ($LASTEXITCODE -ne 0) { & $py -m ensurepip --upgrade *> $null }
+          & $py -m pip install -q pytest *> $null
+          Write-Host "pip install pytest rc=$LASTEXITCODE"
+          $T = "$W\states\head\studio\backend\tests\test_diffusion_rocm_triton_conv3d.py"
+          foreach ($s in @("head", "base")) {
+            $bd = "$W\states\$s\studio\backend"
+            Copy-Item -LiteralPath $T -Destination "$bd\tests\rpb_head_tests.py" -Force
+            & $py $R --timeout 2400 --log "$W\out\pytest_$s.log" --cwd $bd `
+              $py -m pytest -q -p no:cacheprovider tests/rpb_head_tests.py -o addopts=
+            Write-Host "pytest $s rc=$LASTEXITCODE"
+            & $py $S pytest "$W\out\pytest_$s.log"
+            Remove-Item -LiteralPath "$bd\tests\rpb_head_tests.py" -Force -ErrorAction SilentlyContinue
+          }
+          exit 0
+
+      - name: "LTX-2.5 prebuild + decode arms (stock A/A, base and head prebuild cold/warm, head default, fp32 ref)"
+        timeout-minutes: 300
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          $py = $env:AMD_CI_PY
+          $R = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/run_t.py"
+          $S = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/win_summary.py"
+          $Wk = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/ltx_pb_worker.py"
+          Set-Location $W
+          $O = "$W\out\ltx"; $P = "$W\pt"
+          New-Item -ItemType Directory -Force -Path $O, $P | Out-Null
+          $specs = @("stock:base:a", "prebuild:base:a", "prebuild:base:b", "prebuild:head:a", "prebuild:head:b",
+                     "default:head:a", "default:head:b", "stock:base:b", "fp32cpu:base:a")
+          foreach ($spec in $specs) {
+            $arm, $st, $rep = $spec.Split(":")
+            $env:TRITON_CACHE_DIR = "$W\tc_${st}_${arm}"
+            $n = "${arm}_${st}_${rep}"
+            & $py $R --timeout 7200 --log "$O\$n.log" `
+              $py -u $Wk --backend "$W\states\$st\studio\backend" --arm $arm `
+              --vae-dir "$W\ltx_vae" --out "$O\$n.json" --save "$P\$n.pt" --repeats 3
+            Write-Host "$n rc=$LASTEXITCODE"
+            & $py $S ltx $n "$O\$n.json" "$O\$n.log"
+            # Windows-only record: a GPU fault can remove the device (TDR) instead of failing one process.
+            & $py $S alive "$O\gpu_alive.jsonl" $n
+          }
+          New-Item -ItemType Directory -Force -Path "$P\cmp" | Out-Null
+          foreach ($n in @("fp32cpu_base_a", "stock_base_a", "prebuild_head_b", "default_head_b", "prebuild_base_b")) {
+            if (Test-Path -LiteralPath "$P\$n.pt") { Move-Item -LiteralPath "$P\$n.pt" -Destination "$P\cmp\$n.pt" -Force }
+          }
+          & $py $R --timeout 3600 --log "$O\cmp.log" `
+            $py "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/cmp_fp32ref.py" --dir "$P\cmp" --out "$O\cmp.json"
+          Write-Host "cmp rc=$LASTEXITCODE"
+          & $py $S cmp "$O\cmp.json"
+          Set-Location $env:GITHUB_WORKSPACE
+          Remove-Item -LiteralPath $P -Recurse -Force -ErrorAction SilentlyContinue
+          exit 0
+
+      - name: "Oracle sweep (small, edge, LTX prebuild specs, near-int32) on head and base"
+        timeout-minutes: 80
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          $py = $env:AMD_CI_PY
+          $R = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/run_t.py"
+          $S = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/win_summary.py"
+          New-Item -ItemType Directory -Force -Path "$W\out\sweep" | Out-Null
+          foreach ($s in @("head", "base")) {
+            $env:TRITON_CACHE_DIR = "$W\tc_sweep_$s"
+            & $py $R --timeout 3000 --log "$W\out\sweep\$s.log" `
+              $py -u "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/conv3d_sweep.py" `
+              --backend "$W\states\$s\studio\backend" --vae-config "$W\ltx_vae\vae\config.json" `
+              --out "$W\out\sweep\$s.json" --large
+            Write-Host "sweep $s rc=$LASTEXITCODE"
+            & $py $S sweep "$W\out\sweep\$s.json"
+            & $py $S alive "$W\out\sweep\gpu_alive.jsonl" "sweep_$s"
+          }
+          exit 0
+
+      - name: "Root cause in isolation: LTX conv_in on the Wan literal input (head first, then base)"
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          $py = $env:AMD_CI_PY
+          $R = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/run_t.py"
+          $S = "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/win_summary.py"
+          New-Item -ItemType Directory -Force -Path "$W\out\fault" | Out-Null
+          foreach ($s in @("head", "base")) {
+            $env:TRITON_CACHE_DIR = "$W\tc_fault_$s"
+            & $py $R --timeout 1200 --log "$W\out\fault\$s.log" `
+              $py -u "$env:GITHUB_WORKSPACE/amd_ci/probes/rpb/fault_probe.py" `
+              --backend "$W\states\$s\studio\backend" --out "$W\out\fault\$s.json"
+            Write-Host "fault $s rc=$LASTEXITCODE"
+            & $py $S fault "$W\out\fault\$s.json"
+            & $py $S alive "$W\out\fault\gpu_alive.jsonl" "fault_$s"
+          }
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $W = $env:AMD_CI_WORK
+          if ([string]::IsNullOrEmpty($W) -or $W.Length -le 3) { Write-Host "no work root"; exit 0 }
+          # Windows has no readable cwd of another process: match the work root in the executable path or the
+          # command line (the Studio venv python, the probes, Studio's prebuild child), then add their descendants.
+          $roots = @($W, "$env:GITHUB_WORKSPACE\amd_ci", "$env:GITHUB_WORKSPACE/amd_ci")
+          $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+          $byId = @{}
+          foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
+          $keep = @{}
+          $cur = [int]$PID
+          while ($cur -and -not $keep.ContainsKey($cur)) {
+            $keep[$cur] = $true
+            if (-not $byId.ContainsKey($cur)) { break }
+            $cur = [int]$byId[$cur].ParentProcessId
+          }
+          $hit = @{}
+          foreach ($p in $all) {
+            $id = [int]$p.ProcessId
+            if ($keep.ContainsKey($id)) { continue }
+            $s = "$($p.ExecutablePath) $($p.CommandLine)"
+            foreach ($r in $roots) {
+              if ($s.IndexOf($r, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit[$id] = $p; break }
+            }
+          }
+          do {
+            $added = 0
+            foreach ($p in $all) {
+              $id = [int]$p.ProcessId
+              if (-not $hit.ContainsKey($id) -and -not $keep.ContainsKey($id) -and $hit.ContainsKey([int]$p.ParentProcessId)) {
+                $hit[$id] = $p; $added++
+              }
+            }
+          } while ($added -gt 0)
+          foreach ($p in $hit.Values) {
+            Write-Host "stopping pid $($p.ProcessId) $($p.Name): $($p.CommandLine)"
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "stopped: $($hit.Count)"
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rpb-win
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
