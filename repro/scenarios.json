@@ -1,6 +1,6 @@
 [
- {"id": "L1-studio-default", "kind": "studio", "reps": 3, "note": "Studio as released on Linux ROCm (it sets neither variable on Linux)"},
- {"id": "L2-studio-pal-values", "kind": "studio", "reps": 2, "env_set": {"PAL_DISABLE_SDMA": "1", "AMD_SERIALIZE_COPY": "3"}, "note": "the two Windows default values set before Studio starts, so the child inherits them"},
- {"id": "L3-manual-unset", "kind": "direct", "reps": 2, "note": "the reporter's manual launch: -ngl 99 -fa on -c 32768 -np 4"},
- {"id": "L4-replay-studio-argv-unset", "kind": "direct", "reps": 1, "argv": "studio", "note": "Studio's own llama-server arguments outside Studio"}
+ {"id": "Y1-manual-pal-values", "kind": "direct", "reps": 3, "env_set": {"PAL_DISABLE_SDMA": "1", "AMD_SERIALIZE_COPY": "3"}, "add_flags": ["-lv", "4"], "note": "manual launch on the bundled HIP runtime with both Windows default values"},
+ {"id": "Y2-manual-copy-3", "kind": "direct", "reps": 2, "env_set": {"AMD_SERIALIZE_COPY": "3"}, "add_flags": ["-lv", "4"], "note": "manual launch on the bundled HIP runtime, AMD_SERIALIZE_COPY=3 only"},
+ {"id": "Y3-manual-unset", "kind": "direct", "reps": 1, "add_flags": ["-lv", "4"], "note": "manual launch on the bundled HIP runtime, variables unset"},
+ {"id": "Y4-studio-pal-values", "kind": "studio", "reps": 2, "env_set": {"PAL_DISABLE_SDMA": "1", "AMD_SERIALIZE_COPY": "3"}, "note": "repeat of L2: Studio with both values (system HIP runtime)"}
 ]

@@ -7,7 +7,9 @@ from huggingface_hub import hf_hub_download
 
 for attempt in range(8):
     try:
-        path = hf_hub_download(os.environ["MODEL_REPO"], os.environ["MODEL_FILE"])
+        repo = sys.argv[1] if len(sys.argv) > 2 else os.environ["MODEL_REPO"]
+        name = sys.argv[2] if len(sys.argv) > 2 else os.environ["MODEL_FILE"]
+        path = hf_hub_download(repo, name)
         print("bytes", os.path.getsize(path))
         print("MODEL_PATH=" + path)
         sys.exit(0)
