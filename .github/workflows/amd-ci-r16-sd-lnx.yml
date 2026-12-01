@@ -1,0 +1,89 @@
+name: "AMD CI r16 (Linux gfx1151): sd.cpp Vulkan cm1 int8 MMQ accumulate fold (ggml-patches 0076, llama.cpp #32528)"
+
+# Measurement only. No secret is referenced; models come from public unsloth/* repos, anonymous downloads.
+# Base = unslothai/stable-diffusion.cpp master 626b0ccb (series 0001-0075); head = base + 0076. Both arms are built
+# from one source tree on this host in this job. Z-Image-Turbo Q4_K_M, ABBA interleaved renders, A/A from the A
+# repeats; test-backend-ops MUL_MAT / MUL_MAT_ID correctness and MUL_MAT perf per arm.
+# ITEMS=smoke runs everything tiny to prove the plumbing.
+
+on:
+  push:
+    branches: [amd-ci-r16-sd-lnx]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ITEMS: "smoke"
+
+jobs:
+
+  gpu:
+    name: "r16 sd.cpp MMQ fold (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 300
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r16-sd-lnx"
+
+      - name: Python (uv venv, stdlib probe + pip for cmake / ninja wheels)
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          mkdir -p "$AMD_CI_WORK/uv"
+          curl -fsSL --retry 5 "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "$AMD_CI_WORK/uv" --strip-components 1
+          export UV_CACHE_DIR="$AMD_CI_WORK/uv_cache" UV_PYTHON_INSTALL_DIR="$AMD_CI_WORK/uv_py"
+          "$AMD_CI_WORK/uv/uv" venv -q --seed -p 3.12 "$AMD_CI_WORK/venv"
+          echo "AMD_CI_PY=$AMD_CI_WORK/venv/bin/python" >> "$GITHUB_ENV"
+          "$AMD_CI_WORK/venv/bin/python" -m pip --version
+          "$AMD_CI_WORK/venv/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --no-torch --require linux \
+            --out "$AMD_CI_WORK/out/host.json" || true
+          ls /dev/dri || true
+
+      - name: "r16-neon8#1: sd.cpp Vulkan MMQ fold A/B (Z-Image-Turbo Q4_K_M)"
+        timeout-minutes: 240
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/sdmmq"
+          ARGS=""
+          [ "$ITEMS" = "smoke" ] && ARGS="--size 512 --steps 2 --order ABBA --smoke"
+          timeout 14000 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/r16/sdmmq_probe.py" --os linux \
+            --work "$AMD_CI_WORK/sdmmq" --out "$AMD_CI_WORK/out/sdmmq/sdmmq.json" \
+            --patch "$GITHUB_WORKSPACE/amd_ci/patches/0076-ggml-vulkan-mmq-cm1-accumulate-fold.patch" $ARGS \
+            > "$AMD_CI_WORK/out/sdmmq/sdmmq.log" 2>&1
+          echo "sdmmq rc=$?"
+          tail -30 "$AMD_CI_WORK/out/sdmmq/sdmmq.log"
+          find "$AMD_CI_WORK/sdmmq/runs" -maxdepth 1 \( -name "*.png" -o -name "*.log" \) -exec cp {} "$AMD_CI_WORK/out/sdmmq/" \; 2>/dev/null
+          cp "$AMD_CI_WORK/sdmmq/build.log" "$AMD_CI_WORK/out/sdmmq/" 2>/dev/null
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r16-sd-lnx
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
