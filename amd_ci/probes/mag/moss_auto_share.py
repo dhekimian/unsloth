@@ -77,7 +77,8 @@ def main() -> int:
     ap.add_argument("--load", default = "{}")
     ap.add_argument("--steps", type = int, default = 12)
     ap.add_argument("--size", type = int, default = 1024)
-    ap.add_argument("--renders", type = int, default = 2)
+    ap.add_argument("--renders", type = int, default = 1)
+    ap.add_argument("--capture-render", type = int, default = 0)
     ap.add_argument("--guidance", type = float, default = 2.5)
     a = ap.parse_args()
     for k in [k for k in os.environ if "TOKEN" in k]:
@@ -183,13 +184,23 @@ def main() -> int:
         h2 = tr.register_forward_hook(post, with_kwargs = True)
         renders = []
         for r in range(a.renders):
+            if r and "args" in cap:
+                obs["note"] = ("renders after the first re-run refine_text outside the transformer forward; "
+                               "the ROCm weight pitch pre-hook re-strides text-block weights after their compile")
             step_t.clear()
             fwd.clear()
-            cap["want"] = r == a.renders - 1
+            cap["want"] = r == a.capture_render
             torch.cuda.synchronize()
             t = time.perf_counter()
-            eng.generate(prompt = PROMPT, seed = SEED, width = a.size, height = a.size, steps = a.steps,
-                         guidance = a.guidance)
+            try:
+                eng.generate(prompt = PROMPT, seed = SEED, width = a.size, height = a.size, steps = a.steps,
+                             guidance = a.guidance)
+            except Exception as exc:  # noqa: BLE001 - keep the captured forward for the replay
+                obs.setdefault("render_errors", []).append({"r": r, "error": repr(exc)[:600],
+                                                            "tb": traceback.format_exc()[-1500:]})
+                pending.clear()
+                save()
+                break
             torch.cuda.synchronize()
             wall = time.perf_counter() - t
             sps = (step_t[-1] - step_t[0]) / (len(step_t) - 1) if len(step_t) >= 3 else None

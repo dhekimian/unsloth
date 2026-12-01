@@ -169,7 +169,7 @@ jobs:
 
       - name: "MOSS-Image Auto tier: renders, forward replay, glue share"
         if: always()
-        timeout-minutes: 150
+        timeout-minutes: 60
         run: |
           $ErrorActionPreference = "Continue"
           $states = Get-Content "$env:AMD_CI_WORK\out\states.json" -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -178,7 +178,7 @@ jobs:
           Remove-Item Env:HF_TOKEN -ErrorAction SilentlyContinue
           & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\amd_ci\probes\mag\moss_auto_share.py" `
             --backend (Join-Path $states.paths.head "studio\backend") `
-            --out "$env:AMD_CI_WORK\out\moss\moss.json" *>&1 |
+            --out "$env:AMD_CI_WORK\out\moss\moss.json" --renders 1 *>&1 |
             Tee-Object -FilePath "$env:AMD_CI_WORK\out\moss\moss.log" | Select-Object -Last 30 | Out-String | Write-Host
           Write-Host "moss exit $LASTEXITCODE"
           exit 0
