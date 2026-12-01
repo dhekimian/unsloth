@@ -1,0 +1,215 @@
+diff --git a/tests/test_norm_fast_launch.py b/tests/test_norm_fast_launch.py
+index 642e93f47d..8871ba4269 100644
+--- a/tests/test_norm_fast_launch.py
++++ b/tests/test_norm_fast_launch.py
+@@ -25,7 +25,7 @@ from unsloth.kernels import layernorm, rms_layernorm, triton_launch
+ 
+ BF16 = torch.cuda.get_device_capability()[0] >= 8
+ DTYPE = torch.bfloat16 if BF16 else torch.float16
+-FAST = triton_launch._ENABLED  # off on HIP and with UNSLOTH_TRITON_FAST_LAUNCH=0
++FAST = triton_launch._ENABLED  # off with UNSLOTH_TRITON_FAST_LAUNCH=0
+ # (kind, width, gemma): 128 takes the multi-row kernels where enabled, 4096 / 1000 the one-row ones.
+ CASES = [
+     ("rms", 128, False),
+diff --git a/tests/test_triton_launch.py b/tests/test_triton_launch.py
+index 5c077ae103..32b25798e8 100644
+--- a/tests/test_triton_launch.py
++++ b/tests/test_triton_launch.py
+@@ -5,6 +5,9 @@
+ the same result as Triton's own launch for every specialization (alignment, integers equal to 1 or
+ divisible by 16), launch on the current stream, and step aside when a launch hook is registered."""
+ 
++import importlib
++import os
++
+ import pytest
+ import torch
+ 
+@@ -54,7 +57,7 @@ def _fresh_cache(monkeypatch):
+     monkeypatch.setattr(
+         triton_launch,
+         "_ENABLED",
+-        triton_launch._raw_stream is not None and torch.version.hip is None,
++        triton_launch._raw_stream is not None,
+     )
+ 
+ 
+@@ -76,7 +79,7 @@ def test_matches_reference_for_every_specialization(n, offset, add):
+ 
+ def test_second_call_uses_the_cache_and_distinct_specializations_get_their_own_entry():
+     if not triton_launch._ENABLED:
+-        pytest.skip("fast launch is CUDA only")
++        pytest.skip("fast launch is off (UNSLOTH_TRITON_FAST_LAUNCH=0)")
+     x = torch.randn(64, device = "cuda")
+     compiled = _axpy[(1,)](x, x, torch.empty(64, device = "cuda"), 64, 2, BLOCK = 128, ADD = False)
+     if not hasattr(compiled, "packed_metadata"):
+@@ -139,3 +142,31 @@ def test_relaunch_repeats_the_entry_and_yields_to_hooks(monkeypatch):
+     # A profiler hook must see every launch, so relaunch defers to Triton's path.
+     monkeypatch.setattr(triton_launch, "_hooks_set", lambda: True)
+     assert not triton_launch.relaunch(entry, grid, x.device.index, (y, y, out, 64, 2))
++
++
++def test_fast_launch_is_on_for_rocm_too():
++    # ROCm builds bind the HIP stream as _cuda_getCurrentRawStream, and the HIP launcher takes the
++    # same arguments, so eager launches skip Triton's binding there as well.
++    if os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") == "0":
++        pytest.skip("UNSLOTH_TRITON_FAST_LAUNCH=0")
++    assert importlib.reload(triton_launch)._ENABLED
++
++
++def test_rocm_keys_on_storage_within_2gb():
++    # Triton's AMD backend compiles a pointer whose storage fits in 2 GiB with 32-bit buffer offsets,
++    # so a kernel cached for a small storage must not be replayed on a larger one.
++    if not triton_launch._ENABLED:
++        pytest.skip("fast launch is off (UNSLOTH_TRITON_FAST_LAUNCH=0)")
++    n = 1024
++    try:
++        big = torch.empty((1 << 31) + 4096, dtype = torch.uint8, device = "cuda")
++    except torch.OutOfMemoryError:
++        pytest.skip("needs 2 GiB free")
++    x_big = big[-4 * n :].view(torch.float32)
++    x_big.copy_(torch.randn(n, device = "cuda"))
++    x_small = x_big.clone()
++    for x in (x_small, x_big, x_small, x_big):
++        out = _run(x, x, torch.empty(n, device = "cuda"), n, 2, False)
++        torch.testing.assert_close(out, x * 2, rtol = 0, atol = 0)
++    assert len(triton_launch._CACHE) == (2 if triton_launch._HIP else 1)
++
+diff --git a/tests/test_triton_launch_rocm_key.py b/tests/test_triton_launch_rocm_key.py
+new file mode 100644
+index 0000000000..40fb7cca91
+--- /dev/null
++++ b/tests/test_triton_launch_rocm_key.py
+@@ -0,0 +1,51 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
++
++"""CPU check of unsloth/kernels/triton_launch.py's ROCm guard: a cache entry compiled for storages
++within 2 GiB (Triton's AMD buffer-op specialization) is not replayed on a larger storage."""
++
++import importlib.util
++import pathlib
++
++import pytest
++import torch
++
++pytest.importorskip("triton")
++
++_PATH = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "kernels" / "triton_launch.py"
++
++
++@pytest.fixture
++def triton_launch():
++    # Loaded from its file so the check runs without a GPU (importing unsloth needs one).
++    spec = importlib.util.spec_from_file_location("_triton_launch_under_test", _PATH)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++class _FakeCompiled:
++    function = packed_metadata = None
++
++    def __init__(self):
++        self.calls = 0
++
++    def run(self, *args):
++        self.calls += 1
++
++
++def test_relaunch_refuses_a_different_2gb_specialization(monkeypatch, triton_launch):
++    # CPU only: the HIP check reads storage sizes, never the device.
++    monkeypatch.setattr(triton_launch, "_ENABLED", True)
++    monkeypatch.setattr(triton_launch, "_hooks_set", lambda: False)
++    monkeypatch.setattr(triton_launch, "_raw_stream", lambda index: 0)
++    monkeypatch.setattr(triton_launch, "_MAX_INT32", 64)
++    small, large = torch.empty(16), torch.empty(32)  # 64 and 128 bytes
++    compiled = _FakeCompiled()
++    entry = (compiled, (), (True,))
++    assert triton_launch.relaunch(entry, (1,), 0, (small, 16))
++    assert not triton_launch.relaunch(entry, (1,), 0, (large, 32))
++    assert compiled.calls == 1
++    # CUDA entries carry None: no storage check.
++    assert triton_launch.relaunch((compiled, (), None), (1,), 0, (large, 32))
++    assert compiled.calls == 2
+diff --git a/unsloth/kernels/rms_layernorm.py b/unsloth/kernels/rms_layernorm.py
+index 6a8f620746..aebd2502d1 100644
+--- a/unsloth/kernels/rms_layernorm.py
++++ b/unsloth/kernels/rms_layernorm.py
+@@ -576,7 +576,7 @@ def _settings(
+ 
+ 
+ def _launch(wrap, kernel, grid, args, n_tensors, constexprs, device, **options):
+-    # Eager CUDA skips Triton's arg binding (triton_launch.py); traced / non-Triton keep kernel[grid].
++    # Eager CUDA / ROCm skips Triton's arg binding (triton_launch.py); traced / non-Triton keep kernel[grid].
+     # is_compiling first: Dynamo must not read (and guard on) the mutable _ENABLED.
+     if (
+         not torch.compiler.is_compiling()
+diff --git a/unsloth/kernels/triton_launch.py b/unsloth/kernels/triton_launch.py
+index 0cfe749885..7775e1aace 100644
+--- a/unsloth/kernels/triton_launch.py
++++ b/unsloth/kernels/triton_launch.py
+@@ -18,13 +18,13 @@ __all__ = [
+     "sync_compile_cache_tag_to_workers",
+ ]
+ 
+-# CPU-only torch builds have no CUDA stream binding.
++# CPU-only torch builds have no CUDA stream binding (ROCm builds bind the HIP stream under this name).
+ _raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+-_ENABLED = (
+-    _raw_stream is not None
+-    and torch.version.hip is None
+-    and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
+-)
++_ENABLED = _raw_stream is not None and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
++# Triton's AMD backend also specializes a pointer on its storage fitting in 2 GiB (buffer ops, on by
++# default from Triton 3.6), so on ROCm that bit joins the key and is rechecked before a relaunch.
++_HIP = torch.version.hip is not None
++_MAX_INT32 = (1 << 31) - 1
+ _CACHE = {}
+ _knobs = getattr(triton, "knobs", None)
+ 
+@@ -45,12 +45,19 @@ def _hooks_set():
+     )
+ 
+ 
++def _within_2gb(tensors):
++    # What HIPBackend.is_within_2gb reads (untyped_storage().size() is in bytes).
++    return tuple([arg.untyped_storage().size() <= _MAX_INT32 for arg in tensors])
++
++
+ def relaunch(entry, grid, device_index, args):
+     """Re-runs the cache entry from launch() on device_index (the current device); args must match
+     its dtypes, 16 byte alignment and integer specialization; False means use launch()."""
+     if not _ENABLED or _hooks_set():
+         return False
+-    compiled, tail = entry
++    compiled, tail, small = entry
++    if small is not None and small != _within_2gb(args[: len(small)]):
++        return False
+     compiled.run(
+         grid[0],
+         grid[1] if len(grid) > 1 else 1,
+@@ -80,10 +87,11 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
+             tuple(options.values()),
+             tuple([(arg.dtype, arg.data_ptr() & 15) for arg in args[:n_tensors]]),
+             tuple([(arg == 1, arg & 15, arg < (1 << 31)) for arg in args[n_tensors:]]),
++            _within_2gb(args[:n_tensors]) if _HIP else None,
+         )
+         entry = _CACHE.get(key)
+         if entry is not None:
+-            compiled, tail = entry
++            compiled, tail, _ = entry
+             try:
+                 compiled.run(
+                     grid[0],
+@@ -108,7 +116,8 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
+             names = kernel.arg_names[len(args) :]
+             if len(names) == len(constexprs):
+                 compiled.run  # loads the module now, so the fast path never does
+-                entry = _CACHE[key] = (compiled, tuple(constexprs[name] for name in names))
++                tail = tuple(constexprs[name] for name in names)
++                entry = _CACHE[key] = (compiled, tail, key[-1])
+                 return entry
+         return None
+     kernel[grid](*args, **constexprs, **options)
