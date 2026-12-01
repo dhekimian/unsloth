@@ -1,0 +1,74 @@
+name: "AMD CI (Linux) sd.cpp pin A/B: master-982-0518b34-u9213d05 vs fork #93 build, released Vulkan build"
+
+# Measurement only, no Studio checkout. No secret is referenced: the two public release zips from
+# unslothai/stable-diffusion.cpp and public unsloth/* GGUF / VAE files are fetched without any token.
+
+on:
+  push:
+    branches: [amd-ci-pin93-lnx]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  gpu:
+    name: "sd-cli pin A/B (Vulkan, exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 75
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "pin93-lnx"
+
+      - name: Hardware gate
+        timeout-minutes: 5
+        run: |
+          set +e
+          python3 amd_ci/lib/gate.py --no-torch --require rocm gpu --expect-arch gfx1151 --min-gpus 1 \
+            --out "$AMD_CI_WORK/out/host.json"
+          echo "gate rc=$?"
+          uname -a; nproc; free -g; df -h "$RUNNER_TEMP" | tail -1
+          exit 0
+
+      - name: Pin A/B probe
+        timeout-minutes: 58
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out"
+          timeout -k 30 3420 python3 -u "$GITHUB_WORKSPACE/amd_ci/probes/pinab/pin_ab.py" \
+            --work "$AMD_CI_WORK/pinab" --out "$AMD_CI_WORK/out/pin_ab.json" \
+            --backends linux-vulkan --budget-min 45 2>&1 | tee "$AMD_CI_WORK/out/pin_ab.log"
+          echo "probe rc=${PIPESTATUS[0]}"
+          cp -r "$AMD_CI_WORK/pinab/renders" "$AMD_CI_WORK/pinab/logs" "$AMD_CI_WORK/out/" 2>/dev/null
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            exe=$(readlink "$d/exe" 2>/dev/null)
+            case "$cwd$exe" in
+              *"$AMD_CI_WORK"*) echo "stopping pid $pid ($exe)"; kill -9 "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pin93-lnx
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn
