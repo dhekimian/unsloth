@@ -1,0 +1,212 @@
+name: "AMD CI pm (Windows gfx1151): MOSS-Image two renders on main after #20548"
+
+# Post-merge confirmation: plain main BASE_SHA (contains #20548 + ede51f017), arms M and M2 (fresh process each).
+
+# Generated from amd_ci/templates/workflow_windows.yml by scaffold.py --windows.
+#
+# The Windows half of the devlab-dispatch pool: four GMKtec NucBox EVO-X2 Strix
+# Halo boxes running Windows 11 Pro, with an AMD Radeon 8060S visible to Windows.
+# They match in seconds and never queue. Everything below is measured on them:
+#
+#   shell: powershell     the ONLY correct value. `pwsh` is not installed (there
+#                         is no PowerShell 7, only 5.1 Desktop) and neither is
+#                         `bash`. Either one fails before the step's first line.
+#                         Set as a job default so no step can drift off it.
+#   no docker             not installed on any of the four. Containerised work
+#                         stays on the Linux runners; there is no Windows target
+#                         for it on this pool.
+#   RUNNER_OS             has been observed EMPTY on these jobs, and correct on
+#                         others. Echo it before branching on it; a bash-style
+#                         ${RUNNER_OS:-?} in a PowerShell block is always "".
+#   machine names         the X2-LA01-* prefix is SHARED with the Linux pool, so
+#                         the name does not tell you which OS answered.
+#   no shared state       jobs land on DIFFERENT machines and share no image
+#                         cache and no disk. Anything fetched in one job must be
+#                         fetched again in the next.
+#
+# The linux-control job exists to be diagnostic, not useful. A label that matches
+# no runner does not fail a job, it queues it forever, and that looks exactly like
+# a busy pool from the run list. This job differs from the Windows one ONLY in the
+# OS label, so if it starts and the Windows job does not, the selector is wrong.
+# Keep it, or reproduce it by pushing the same workflow twice.
+
+on:
+  push:
+    branches: [amd-ci-pm-win]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: "6ad49e4cfbcaae429e0d209a60c5704bb96eaa4d"
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  # Set to "1" for a PR already merged: compares the merge commit to its parent.
+  MERGED: "1"
+  # Set by scaffold.py --patch: base = PATCH_BASE, head = PATCH_BASE plus this diff (relative to the checkout).
+  PATCH_BASE: ""
+  PATCH_FILE: ""
+  PATCH_SHA256: ""
+
+jobs:
+
+  linux-control:
+    name: "pm linux control (selector diagnosis)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 10
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - name: Report which machine answered
+        run: |
+          set +e
+          echo "control leg: the same selector with Linux in place of Windows"
+          echo "machine: $(uname -n)"
+          echo "If this job runs and the windows job stays queued, the Windows"
+          echo "selector matched no runner. If BOTH stay queued, the pool is busy."
+
+  windows:
+    name: "pm on Windows (non-Docker)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 420
+    # Uncomment when the job actually measures the GPU. It is off by default
+    # because the four Windows boxes are four separate machines with four separate
+    # GPUs, so serialising all of them costs throughput for nothing; the labels
+    # cannot pin one machine, so there is no finer group to ask for. `lint_workflow.py`
+    # raises W101 if a step here touches GPU memory without a group.
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "pm-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            Write-Host "Not skipping: a run that cannot start is a failure, not nothing to see."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Main tree
+        run: |
+          $ErrorActionPreference = "Continue"
+          $repo = "$env:AMD_CI_WORK\repo"
+          git clone -q --filter=blob:none "$env:UPSTREAM" $repo
+          git -C $repo worktree add -q --detach "$env:AMD_CI_WORK\states\base" "$env:BASE_SHA"
+          git -C "$env:AMD_CI_WORK\states\base" log -1 --format='%H %s'
+          $h = Select-String -Path "$env:AMD_CI_WORK\states\base\studio\backend\core\inference\diffusion_rocm_weight_pitch.py" -Pattern "_CHILD_HOOKS_ATTR" -Quiet
+          if (-not $h) { Write-Host "FATAL: main lacks the #20548 change"; exit 1 }
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out" | Out-Null
+          @{paths = @{head = "$env:AMD_CI_WORK\states\base"}} | ConvertTo-Json | Out-File -Encoding utf8 "$env:AMD_CI_WORK\out\states.json"
+
+      - name: Stop orphans of earlier runs
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Continue"
+          # One job runs per runner, so every process under this runner's temp dir is an orphan of a
+          # cancelled earlier run (this PR's or another's): stop and list them. An empty root never matches.
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | ForEach-Object { Write-Host "stopping orphan $($_.Id) $($_.Path) started $($_.StartTime)" }
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+          if ($orphans.Count -gt 0) { Start-Sleep -Seconds 3 }
+
+      - name: Studio environment (base tree's Windows installer)
+        timeout-minutes: 150
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:UNSLOTH_STUDIO_HOME = "$env:AMD_CI_WORK\studio"
+          Add-Content -Path $env:GITHUB_ENV -Value "UNSLOTH_STUDIO_HOME=$env:UNSLOTH_STUDIO_HOME"
+          Add-Content -Path $env:GITHUB_ENV -Value "HF_HOME=$env:AMD_CI_WORK\hf_home"
+          $states = Get-Content "$env:AMD_CI_WORK\out\states.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          Push-Location $states.paths.head
+          & powershell -NoProfile -ExecutionPolicy Bypass -File ".\install.ps1" --local --skip-autostart --no-rollback *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\studio_install.log" | Select-Object -Last 40 | Out-String | Write-Host
+          $irc = $LASTEXITCODE
+          Pop-Location
+          Write-Host "install.ps1 exit $irc"
+          $py = "$env:UNSLOTH_STUDIO_HOME\unsloth_studio\Scripts\python.exe"
+          if (-not (Test-Path -LiteralPath $py)) {
+            Write-Host "FATAL: no Studio venv at $py (installer exit $irc); out\studio_install.log has the whole log"
+            exit 1
+          }
+          & $py -m pip install -q psutil *>&1 | Out-Null
+          & $py -c "import torch, diffusers, transformers; print('torch', torch.__version__, 'hip', torch.version.hip, 'diffusers', diffusers.__version__, 'transformers', transformers.__version__)"
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
+          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require windows rocm gpu --expect-arch gfx1151 `
+            --out "$env:AMD_CI_WORK\out\host_rocm.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Arms M M2: two consecutive MOSS-Image renders at Auto on main"
+        timeout-minutes: 120
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:HF_XET_HIGH_PERFORMANCE = "1"
+          Remove-Item Env:HF_TOKEN -ErrorAction SilentlyContinue
+          $p = "$env:GITHUB_WORKSPACE\amd_ci\probes\rs\two_renders.py"
+          foreach ($arm in @("M", "M2")) {
+            $tree = "base"
+            $o = "$env:AMD_CI_WORK\out\$arm"
+            New-Item -ItemType Directory -Force -Path $o | Out-Null
+            Remove-Item Env:UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH -ErrorAction SilentlyContinue
+            & $env:AMD_CI_PY -u $p --backend "$env:AMD_CI_WORK\states\$tree\studio\backend" --out-dir $o *>&1 |
+              Out-File -Encoding utf8 "$o\arm.log"
+            Write-Host "arm $arm ($tree) exit $LASTEXITCODE"
+            Select-String -Path "$o\arm.log" -Pattern "^(RENDER|DONE)" | ForEach-Object { $_.Line.Substring(0, [Math]::Min(400, $_.Line.Length)) } | Write-Host
+          }
+          Remove-Item Env:UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH -ErrorAction SilentlyContinue
+          foreach ($pair in @(,@("M", "M2"))) {
+            $a = "$env:AMD_CI_WORK\out\$($pair[0])\r0.png"; $b = "$env:AMD_CI_WORK\out\$($pair[1])\r0.png"
+            if ((Test-Path $a) -and (Test-Path $b)) {
+              & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\probes\rs\psnr_png.py" $a $b *>&1 |
+                Tee-Object -FilePath "$env:AMD_CI_WORK\out\psnr.jsonl" -Append | Write-Host
+            }
+          }
+          exit 0
+
+      - name: Stop leftover child processes
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK) | Where-Object { $_ -and $_.Length -gt 3 }
+          $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $left | ForEach-Object { Write-Host "stopping $($_.Id) $($_.Path)" }
+          $left | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "stopped: $($left.Count)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pm-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
