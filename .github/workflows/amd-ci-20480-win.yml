@@ -68,6 +68,18 @@ jobs:
           git -C "$env:R_WORK\unsloth" log -1 --format="%H %cd %s"
           exit 0
 
+      - name: Fetch the head of PR 20451 (second Studio tree, same venv)
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Continue"
+          $d = "$env:R_WORK\unsloth-pr20451"
+          git init --quiet $d
+          git -C $d remote add origin https://github.com/unslothai/unsloth
+          git -C $d fetch --quiet --depth 1 origin pull/20451/head
+          git -C $d checkout --quiet --detach FETCH_HEAD
+          git -C $d log -1 --format="PR 20451 head %H %cd %s"
+          exit 0
+
       - name: Install Studio (ROCm llama.cpp prebuilt pinned)
         timeout-minutes: 90
         run: |
@@ -139,6 +151,11 @@ jobs:
           $line = $out | Where-Object { "$_" -like "MODEL_PATH=*" } | Select-Object -Last 1
           if (-not $line) { Write-Host "FATAL: model download failed"; exit 1 }
           Add-Content -Path $env:GITHUB_ENV -Value "$line" -Encoding ascii
+          foreach ($m in @(@("MODEL_PATH_Q4", "unsloth/Inkling-2-Mini-GGUF", "Inkling-2-Mini-UD-Q4_K_XL.gguf"), @("MODEL_PATH_GEMMA", "unsloth/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf"))) {
+            $o = & $env:R_PY "$env:GITHUB_WORKSPACE\repro\fetch_model.py" $m[1] $m[2] 2>&1
+            $l = $o | Where-Object { "$_" -like "MODEL_PATH=*" } | Select-Object -Last 1
+            if ($l) { Add-Content -Path $env:GITHUB_ENV -Value ("$l".Replace("MODEL_PATH=", "$($m[0])=")) -Encoding ascii; Write-Host "$($m[0]) ok" } else { Write-Host "WARNING: $($m[2]) did not download"; $o | Select-Object -Last 3 | Out-String | Write-Host }
+          }
           exit 0
 
       - name: Scenarios
@@ -149,6 +166,7 @@ jobs:
             --out "$env:R_WORK\out\run" --repo "$env:R_WORK\unsloth" --home "$env:UNSLOTH_STUDIO_HOME" --python "$env:R_PY" `
             --llama "b12827=$env:UNSLOTH_STUDIO_HOME\llama.cpp" --llama "b12855=$env:R_WORK\llama-b12855" `
             --model-repo $env:MODEL_REPO --variant $env:MODEL_VARIANT --model-path "$env:MODEL_PATH" `
+            --model "q4=$env:MODEL_PATH_Q4" --model "gemma=$env:MODEL_PATH_GEMMA" --repo-alt "pr20451=$env:R_WORK\unsloth-pr20451" `
             --ctx 32768 --max-tokens 1024 --abort-on-first-setup-failure *>&1 | Tee-Object -FilePath "$env:R_WORK\out\driver.log"
           Write-Host "driver exit $LASTEXITCODE"
           exit $LASTEXITCODE
@@ -167,5 +185,5 @@ jobs:
           $ErrorActionPreference = "Continue"
           Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($env:R_WORK) } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
           Start-Sleep -Seconds 3
-          Remove-Item -Recurse -Force "$env:R_WORK\hf", "$env:R_WORK\studio", "$env:R_WORK\unsloth", "$env:R_WORK\llama-b12855" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "$env:R_WORK\hf", "$env:R_WORK\studio", "$env:R_WORK\unsloth", "$env:R_WORK\unsloth-pr20451", "$env:R_WORK\llama-b12855" -ErrorAction SilentlyContinue
           exit 0

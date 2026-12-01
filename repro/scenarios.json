@@ -1,11 +1,15 @@
 [
- {"id": "W1-studio-default", "kind": "studio", "reps": 3, "note": "Studio as released: its PAL defaults reach the llama-server child"},
- {"id": "W2-studio-child-unset", "kind": "studio", "reps": 3, "strip_child": "PAL_DISABLE_SDMA,AMD_SERIALIZE_COPY", "note": "both variables removed from the llama-server child only"},
- {"id": "W3-studio-explicit-zero", "kind": "studio", "reps": 2, "env_set": {"PAL_DISABLE_SDMA": "0", "AMD_SERIALIZE_COPY": "0"}, "note": "explicit 0 for both, set before Studio starts"},
- {"id": "W4-studio-only-serialize-copy", "kind": "studio", "reps": 2, "strip_child": "PAL_DISABLE_SDMA", "note": "child keeps AMD_SERIALIZE_COPY=3 only"},
- {"id": "W5-studio-only-pal-sdma", "kind": "studio", "reps": 2, "strip_child": "AMD_SERIALIZE_COPY", "note": "child keeps PAL_DISABLE_SDMA=1 only"},
- {"id": "W6-manual-unset", "kind": "direct", "reps": 2, "note": "the reporter's manual launch: -ngl 99 -fa on -c 32768 -np 4, variables unset"},
- {"id": "W7-manual-pal-defaults", "kind": "direct", "reps": 2, "env_set": {"PAL_DISABLE_SDMA": "1", "AMD_SERIALIZE_COPY": "3"}, "note": "the manual launch with Studio's two values"},
- {"id": "W8-replay-studio-argv-unset", "kind": "direct", "reps": 2, "argv": "studio", "note": "Studio's own llama-server arguments outside Studio, variables unset"},
- {"id": "W9-studio-default-b12855", "kind": "studio", "reps": 2, "llama": "b12855", "note": "Studio as released on the newer engine build"}
+ {"id": "X0-studio-default-repeat", "kind": "studio", "reps": 2, "note": "repeat of W1: Studio as released"},
+ {"id": "X0-studio-child-unset-repeat", "kind": "studio", "reps": 2, "strip_child": "PAL_DISABLE_SDMA,AMD_SERIALIZE_COPY", "note": "repeat of W2: both variables removed from the child"},
+ {"id": "X1-studio-pr20451-head", "kind": "studio", "reps": 3, "repo": "pr20451", "note": "Studio backend from the head of PR 20451, no test hook, variables as Studio sets them"},
+ {"id": "X2-manual-copy-1", "kind": "direct", "reps": 3, "env_set": {"AMD_SERIALIZE_COPY": "1"}, "add_flags": ["-lv", "4"], "note": "manual launch, AMD_SERIALIZE_COPY=1 only"},
+ {"id": "X3-manual-copy-2", "kind": "direct", "reps": 3, "env_set": {"AMD_SERIALIZE_COPY": "2"}, "add_flags": ["-lv", "4"], "note": "manual launch, AMD_SERIALIZE_COPY=2 only"},
+ {"id": "X4-manual-copy-3", "kind": "direct", "reps": 2, "env_set": {"AMD_SERIALIZE_COPY": "3"}, "add_flags": ["-lv", "4"], "note": "manual launch, AMD_SERIALIZE_COPY=3 only"},
+ {"id": "X5-manual-copy-0", "kind": "direct", "reps": 2, "env_set": {"AMD_SERIALIZE_COPY": "0"}, "add_flags": ["-lv", "4"], "note": "manual launch, AMD_SERIALIZE_COPY=0 only"},
+ {"id": "X6-manual-copy-3-fa-off", "kind": "direct", "reps": 2, "env_set": {"AMD_SERIALIZE_COPY": "3"}, "manual_overrides": {"-fa": "off"}, "add_flags": ["-lv", "4"], "note": "AMD_SERIALIZE_COPY=3 with flash attention off"},
+ {"id": "X7-manual-copy-3-q4", "kind": "direct", "reps": 2, "model": "q4", "env_set": {"AMD_SERIALIZE_COPY": "3"}, "add_flags": ["-lv", "4"], "note": "AMD_SERIALIZE_COPY=3, Inkling-2-Mini UD-Q4_K_XL"},
+ {"id": "X8-manual-unset-q4", "kind": "direct", "reps": 1, "model": "q4", "add_flags": ["-lv", "4"], "note": "variables unset, Inkling-2-Mini UD-Q4_K_XL"},
+ {"id": "X9-manual-copy-3-gemma", "kind": "direct", "reps": 3, "model": "gemma", "env_set": {"AMD_SERIALIZE_COPY": "3"}, "add_flags": ["-lv", "4"], "note": "AMD_SERIALIZE_COPY=3, gemma-4-E2B-it Q4_K_M"},
+ {"id": "X10-manual-unset-gemma", "kind": "direct", "reps": 1, "model": "gemma", "add_flags": ["-lv", "4"], "note": "variables unset, gemma-4-E2B-it Q4_K_M"},
+ {"id": "X11-manual-copy-3-ngl-0", "kind": "direct", "reps": 1, "env_set": {"AMD_SERIALIZE_COPY": "3"}, "manual_overrides": {"-ngl": "0"}, "add_flags": ["-lv", "4"], "turns": 1, "note": "AMD_SERIALIZE_COPY=3 with no layers offloaded"}
 ]

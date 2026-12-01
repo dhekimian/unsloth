@@ -352,6 +352,8 @@ class Ctx:
         self.password = None
         self.patched = False
         self.model_path = a.model_path
+        self.models = dict(x.split("=", 1) for x in a.model)
+        self.repos = dict(x.split("=", 1) for x in a.repo_alt)
         self.captured_argv = None
 
     def base_env(self, sc):
@@ -414,6 +416,8 @@ def run_studio(ctx, sc, rep, rdir):
     env = ctx.base_env(sc)
     strip = sc.get("strip_child") or ""
     if strip:
+        if sc.get("repo"):
+            raise SystemExit("strip_child applies to the release tree only")
         ctx.apply_strip_patch()
         env[STRIP_HOOK_ENV] = strip
     llama_dir = ctx.llama[sc.get("llama", a.default_llama)]
@@ -428,10 +432,12 @@ def run_studio(ctx, sc, rep, rdir):
     logs_dir = ctx.home / "logs" / "llama-server"
     before = set(logs_dir.glob("*.log")) if logs_dir.exists() else set()
     backend_log = rdir / "studio_backend.log"
-    cmd = [a.python, str(ctx.repo / "studio" / "backend" / "run.py"), "--host", "127.0.0.1", "--port", str(port), "--api-only"]
+    repo = Path(ctx.repos[sc["repo"]]).resolve() if sc.get("repo") else ctx.repo
+    res["repo"] = sc.get("repo") or "release"
+    cmd = [a.python, str(repo / "studio" / "backend" / "run.py"), "--host", "127.0.0.1", "--port", str(port), "--api-only"]
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if WIN else 0
     with open(backend_log, "w", encoding="utf-8") as bl:
-        proc = subprocess.Popen(cmd, cwd=str(ctx.repo / "studio" / "backend"), env=env, stdout=bl, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(cmd, cwd=str(repo / "studio" / "backend"), env=env, stdout=bl, stderr=subprocess.STDOUT,
                                 creationflags=flags, start_new_session=not WIN)
     child_holder = {"p": None, "rc": None, "died_at": None}
     try:
@@ -598,11 +604,15 @@ def run_direct(ctx, sc, rep, rdir):
                 del argv[i:i + 1 + int(n)]
         argv += sc.get("add_flags", [])
     else:
-        if not ctx.model_path:
-            res.update(outcome="setup_failure", detail="no --model-path for a direct launch")
+        model_path = ctx.models.get(sc["model"]) if sc.get("model") else ctx.model_path
+        if not model_path:
+            res.update(outcome="setup_failure", detail="no model path for this direct launch")
             return res
-        argv = ["-m", ctx.model_path, "--alias", "inkling", "-ngl", "99", "-fa", "on", "-c", str(a.ctx), "-np", "4",
+        res["model"] = sc.get("model") or "default"
+        argv = ["-m", model_path, "--alias", "inkling", "-ngl", "99", "-fa", "on", "-c", str(a.ctx), "-np", "4",
                 "--host", "127.0.0.1", "--port", str(port)] + sc.get("add_flags", [])
+        for flag, value in (sc.get("manual_overrides") or {}).items():
+            argv[argv.index(flag) + 1] = str(value)
     res["argv"] = argv
     res["parent_env_pal"] = {k: env.get(k, "<unset>") for k in PAL_VARS}
     res["gpu_state_before"] = gpu_state()
@@ -672,6 +682,8 @@ def main():
     ap.add_argument("--model-repo", default="unsloth/Inkling-2-Mini-GGUF")
     ap.add_argument("--variant", default="UD-Q8_K_XL")
     ap.add_argument("--model-path", default=None, help="GGUF path for direct launches")
+    ap.add_argument("--model", action="append", default=[], help="name=GGUF path of another model for direct launches")
+    ap.add_argument("--repo-alt", action="append", default=[], help="name=dir of another unsloth checkout for Studio launches")
     ap.add_argument("--ctx", type=int, default=32768)
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--only", default=None, help="comma-separated scenario ids")
