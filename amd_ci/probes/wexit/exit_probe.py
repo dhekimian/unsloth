@@ -34,6 +34,8 @@ def main() -> None:
     ap.add_argument("--size", type = int, default = 768)
     ap.add_argument("--renders", type = int, default = 1)
     ap.add_argument("--sync", type = int, default = 0)
+    ap.add_argument("--pending", type = int, default = 0, help = "bf16 8192^2 matmuls left unsynchronized at exit")
+    ap.add_argument("--exit-via", choices = ("os_exit", "studio_run", "studio_worker"), default = "os_exit")
     a = ap.parse_args()
     for k in [k for k in os.environ if "TOKEN" in k]:
         os.environ.pop(k, None)
@@ -142,7 +144,32 @@ def main() -> None:
             mark("synced")
         except Exception as exc:  # noqa: BLE001
             mark(f"sync_failed {exc!r}"[:200])
-    print("DONE", a.mode, flush = True)
+    if a.pending:
+        import torch
+
+        x = torch.randn(8192, 8192, device = "cuda", dtype = torch.bfloat16)
+        for _ in range(a.pending):
+            y = x @ x  # noqa: F841 - queued work, never synchronized
+        mark(f"pending_enqueued {a.pending}")
+    import importlib.util as _ilu
+
+    rec["gpu_exit_drain_present"] = _ilu.find_spec("utils.gpu_exit_drain") is not None
+    mark(f"drain_module_present={rec['gpu_exit_drain_present']}")
+    print("DONE", a.mode, a.exit_via, flush = True)
+    if a.mode == "os_exit" and a.exit_via == "studio_run":
+        import run
+
+        run._exit_without_finalizing()
+    if a.mode == "os_exit" and a.exit_via == "studio_worker":
+        from core.inference import worker
+
+        class _Q:
+            def close(self):
+                pass
+
+            def join_thread(self):
+                pass
+        worker._exit_after_shutdown(_Q())
     if a.mode == "terminate" and sys.platform == "win32":
         import ctypes
 

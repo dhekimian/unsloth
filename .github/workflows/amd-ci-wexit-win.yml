@@ -1,6 +1,6 @@
 name: "AMD CI wexit (Windows gfx1151): does a Studio diffusion process exit after its last line"
 
-# One tree (main be364b498a: before #20548, so the second MOSS render hits the stride assert, as in the hung runs). Arms differ in how the process is launched (PowerShell Tee pipeline vs Start-Process
+# Differential: base = main 7ec1fd3f89, head = base + amd_ci/patches/fix.patch (drain the GPU before os._exit on Windows ROCm). Arms differ in how the process is launched (PowerShell Tee pipeline vs Start-Process
 # with file redirects) and how it exits (sys.exit, os._exit, uncaught exception). No secret is referenced; public repos.
 
 # Generated from amd_ci/templates/workflow_windows.yml by scaffold.py --windows.
@@ -40,7 +40,7 @@ permissions:
   contents: read
 
 env:
-  BASE_SHA: "be364b498a650c5c5fd3724bdec56be94ef6e8ca"
+  BASE_SHA: "7ec1fd3f89f77eeaa0f68810be69f12d884161f2"
   UPSTREAM: "https://github.com/unslothai/unsloth"
   # Set to "1" for a PR already merged: compares the merge commit to its parent.
   MERGED: "1"
@@ -121,6 +121,12 @@ jobs:
           git clone -q --filter=blob:none "$env:UPSTREAM" $repo
           git -C $repo worktree add -q --detach "$env:AMD_CI_WORK\states\base" "$env:BASE_SHA"
           if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: no tree"; exit 1 }
+          git -C $repo worktree add -q --detach "$env:AMD_CI_WORK\states\head" "$env:BASE_SHA"
+          git -C "$env:AMD_CI_WORK\states\head" apply --whitespace=nowarn "$env:GITHUB_WORKSPACE\amd_ci\patches\fix.patch"
+          if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: patch did not apply"; exit 1 }
+          $h = Test-Path "$env:AMD_CI_WORK\states\head\studio\backend\utils\gpu_exit_drain.py"
+          $b = Test-Path "$env:AMD_CI_WORK\states\base\studio\backend\utils\gpu_exit_drain.py"
+          if (-not $h -or $b) { Write-Host "FATAL: trees not as expected (head $h base $b)"; exit 1 }
           New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out" | Out-Null
           @{paths = @{head = "$env:AMD_CI_WORK\states\base"}} | ConvertTo-Json | Out-File -Encoding utf8 "$env:AMD_CI_WORK\out\states.json"
 
@@ -174,12 +180,12 @@ jobs:
           $be = "$env:AMD_CI_WORK\states\base\studio\backend"
           $kill = @("UNSLOTH_DIFFUSION_BG_COMPILE_WARM_POOL", "UNSLOTH_DIFFUSION_DEFERRED_PREWARM", "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D",
                     "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD", "UNSLOTH_DIFFUSION_VAE_PREBUILD")
-          function Run-Arm([string]$name, [bool]$tee, [string[]]$extra, [bool]$switches) {
+          function Run-Arm([string]$name, [bool]$tee, [string[]]$extra, [bool]$switches, [string]$tree = "base") {
             foreach ($k in $kill) { if ($switches) { Set-Item "Env:$k" "0" } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
             if ($switches) { $env:TORCHINDUCTOR_COMPILE_THREADS = "1" } else { Remove-Item Env:TORCHINDUCTOR_COMPILE_THREADS -ErrorAction SilentlyContinue }
             $o = "$env:AMD_CI_WORK\out\$name"
             New-Item -ItemType Directory -Force -Path $o | Out-Null
-            $all = @("-u", $p, "--backend", $be, "--out-dir", $o) + $extra
+            $all = @("-u", $p, "--backend", "$env:AMD_CI_WORK\states\$tree\studio\backend", "--out-dir", $o) + $extra
             $t0 = Get-Date
             $job = $null; $proc = $null
             if ($tee) {
@@ -243,15 +249,18 @@ jobs:
             if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
             Start-Sleep -Seconds 5
           }
-          $r2 = @("--renders", "2", "--size", "1024", "--steps", "12")
-          foreach ($n in 1..4) {
-            Run-Arm "T$($n)_tee_os_exit_assert" $true (@("--mode", "os_exit") + $r2) $false
-            Run-Arm "X$($n)_tee_terminate_assert" $true (@("--mode", "terminate") + $r2) $false
+          # Torch only (no Studio load): does unsynchronized work alone hang os._exit?
+          Run-Arm "M1_noload_pending_os_exit" $false @("--load", "0", "--mode", "os_exit", "--pending", "300") $false "base"
+          Run-Arm "M2_noload_pending_os_exit" $false @("--load", "0", "--mode", "os_exit", "--pending", "300") $false "base"
+          # Studio's server exit (run._exit_without_finalizing) after a render, with work still queued: base vs head.
+          $r = @("--mode", "os_exit", "--exit-via", "studio_run", "--pending", "300")
+          foreach ($n in 1..3) {
+            Run-Arm "B$($n)_base_studio_run_pending" $false $r $false "base"
+            Run-Arm "H$($n)_head_studio_run_pending" $false $r $false "head"
           }
-          foreach ($n in 1..2) {
-            Run-Arm "F$($n)_file_os_exit_assert" $false (@("--mode", "os_exit") + $r2) $false
-            Run-Arm "S$($n)_tee_sync_os_exit_assert" $true (@("--mode", "os_exit", "--sync", "1") + $r2) $false
-          }
+          $w = @("--mode", "os_exit", "--exit-via", "studio_worker", "--pending", "300")
+          Run-Arm "BW_base_studio_worker_pending" $false $w $false "base"
+          Run-Arm "HW_head_studio_worker_pending" $false $w $false "head"
           exit 0
 
       - name: Stop leftover child processes

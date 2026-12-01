@@ -1,0 +1,265 @@
+diff --git a/studio/backend/core/inference/worker.py b/studio/backend/core/inference/worker.py
+index c7b03bc9c9..4282b89c48 100644
+--- a/studio/backend/core/inference/worker.py
++++ b/studio/backend/core/inference/worker.py
+@@ -273,6 +273,12 @@ def _exit_after_shutdown(resp_queue: Any) -> None:
+         stop_worker_stderr_mirror()
+     except Exception:
+         pass
++    try:
++        # Windows ROCm: unsynchronized GPU work makes os._exit spin forever in the HIP runtime's DLL detach.
++        from utils.gpu_exit_drain import drain_gpu_before_exit
++        drain_gpu_before_exit(0)
++    except Exception:
++        pass
+     os._exit(0)
+ 
+ 
+diff --git a/studio/backend/run.py b/studio/backend/run.py
+index dacb1accb5..69ca2f2d36 100644
+--- a/studio/backend/run.py
++++ b/studio/backend/run.py
+@@ -1635,6 +1635,12 @@ def _exit_without_finalizing() -> NoReturn:
+         except Exception:
+             # CPython's own exit status when it cannot flush a standard stream.
+             status = 120
++    # Windows ROCm: unsynchronized GPU work (a cancelled or failed render) makes os._exit spin forever.
++    try:
++        from utils.gpu_exit_drain import drain_gpu_before_exit
++        drain_gpu_before_exit(status)
++    except Exception:
++        pass
+     os._exit(status)
+ 
+ 
+diff --git a/studio/backend/tests/test_gpu_exit_drain.py b/studio/backend/tests/test_gpu_exit_drain.py
+new file mode 100644
+index 0000000000..37d0e8396a
+--- /dev/null
++++ b/studio/backend/tests/test_gpu_exit_drain.py
+@@ -0,0 +1,140 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
++
++"""Windows ROCm: drain the GPU before os._exit, else the HIP runtime's DLL detach spins forever."""
++
++from __future__ import annotations
++
++import atexit
++import sys
++import threading
++from pathlib import Path
++from types import SimpleNamespace
++
++_BACKEND_ROOT = Path(__file__).resolve().parents[1]
++if str(_BACKEND_ROOT) not in sys.path:
++    sys.path.insert(0, str(_BACKEND_ROOT))
++
++import pytest  # noqa: E402
++
++from utils import gpu_exit_drain  # noqa: E402
++
++
++class _FakeCuda:
++    def __init__(
++        self,
++        initialized = True,
++        devices = 2,
++        block: threading.Event | None = None,
++        raises = False,
++    ):
++        self.initialized = initialized
++        self.devices = devices
++        self.block = block
++        self.raises = raises
++        self.synced: list[int] = []
++
++    def is_initialized(self):
++        return self.initialized
++
++    def device_count(self):
++        return self.devices
++
++    def synchronize(self, index):
++        if self.block is not None:
++            self.block.wait(5)
++        if self.raises:
++            raise RuntimeError("HIP error: an illegal memory access was encountered")
++        self.synced.append(index)
++
++
++def _install(
++    monkeypatch,
++    *,
++    hip = "7.14.60850",
++    platform = "win32",
++    **cuda_kwargs,
++):
++    cuda = _FakeCuda(**cuda_kwargs)
++    monkeypatch.setitem(
++        sys.modules, "torch", SimpleNamespace(version = SimpleNamespace(hip = hip), cuda = cuda)
++    )
++    monkeypatch.setattr(gpu_exit_drain.sys, "platform", platform)
++    terminated: list[int] = []
++    monkeypatch.setattr(gpu_exit_drain, "_terminate_current_process", terminated.append)
++    return cuda, terminated
++
++
++def test_windows_rocm_synchronizes_every_device_before_exit(monkeypatch):
++    cuda, terminated = _install(monkeypatch)
++
++    assert gpu_exit_drain.drain_gpu_before_exit(0) is True
++    assert cuda.synced == [0, 1]
++    assert terminated == []
++
++
++@pytest.mark.parametrize(
++    "kwargs",
++    [
++        {"platform": "linux"},
++        {"hip": None},
++        {"initialized": False},
++    ],
++    ids = ["linux", "cuda_torch", "hip_never_used"],
++)
++def test_no_drain_off_windows_rocm_or_before_any_hip_use(monkeypatch, kwargs):
++    cuda, terminated = _install(monkeypatch, **kwargs)
++
++    assert gpu_exit_drain.drain_gpu_before_exit(0) is True
++    assert cuda.synced == []
++    assert terminated == []
++
++
++def test_torch_never_imported_is_left_alone(monkeypatch):
++    monkeypatch.delitem(sys.modules, "torch", raising = False)
++    monkeypatch.setattr(gpu_exit_drain.sys, "platform", "win32")
++    terminated: list[int] = []
++    monkeypatch.setattr(gpu_exit_drain, "_terminate_current_process", terminated.append)
++
++    assert gpu_exit_drain.drain_gpu_before_exit(0) is True
++    assert "torch" not in sys.modules
++    assert terminated == []
++
++
++def test_a_device_that_does_not_drain_terminates_with_the_exit_status(monkeypatch):
++    release = threading.Event()
++    _, terminated = _install(monkeypatch, block = release)
++    try:
++        gpu_exit_drain.drain_gpu_before_exit(120, timeout = 0.2)
++    finally:
++        release.set()
++    assert terminated == [120]
++
++
++def test_a_failed_synchronize_terminates_instead_of_os_exit(monkeypatch):
++    _, terminated = _install(monkeypatch, raises = True)
++
++    gpu_exit_drain.drain_gpu_before_exit(0)
++    assert terminated == [0]
++
++
++def test_server_and_worker_exits_drain_before_os_exit(monkeypatch):
++    import run
++    from core.inference import worker
++
++    order: list[str] = []
++    monkeypatch.setattr(
++        gpu_exit_drain,
++        "drain_gpu_before_exit",
++        lambda status = 0, **_: order.append(f"drain {status}"),
++    )
++    monkeypatch.setattr(run.os, "_exit", lambda code: order.append(f"exit {code}"))
++    monkeypatch.setattr(threading, "_shutdown", lambda: None)
++    monkeypatch.setattr(atexit, "_run_exitfuncs", lambda: None)
++    run._exit_without_finalizing()
++    assert order == ["drain 0", "exit 0"]
++
++    order.clear()
++    monkeypatch.setattr(worker.os, "_exit", lambda code: order.append(f"exit {code}"))
++    worker._exit_after_shutdown(SimpleNamespace(close = lambda: None, join_thread = lambda: None))
++    assert order == ["drain 0", "exit 0"]
+diff --git a/studio/backend/utils/gpu_exit_drain.py b/studio/backend/utils/gpu_exit_drain.py
+new file mode 100644
+index 0000000000..db424322e2
+--- /dev/null
++++ b/studio/backend/utils/gpu_exit_drain.py
+@@ -0,0 +1,79 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
++
++"""Drain the GPU queues before ``os._exit`` on Windows ROCm.
++
++A Windows ROCm process (torch 2.11 + ROCm 7.14, gfx1151) that exits with GPU work never synchronized, e.g. a
++render that raised or was cancelled mid-forward, never terminates: ``ExitProcess`` stops every other thread, then
++the HIP runtime's DLL detach spins one core forever while the process keeps its memory (34 GB measured on AMD CI,
++5 of 7 such exits). One ``torch.cuda.synchronize()`` first lets it exit at once (2 of 2), as does
++``TerminateProcess`` (4 of 4), which skips the DLL detach. Linux and CUDA are untouched."""
++
++from __future__ import annotations
++
++import sys
++import threading
++from typing import Any, Optional
++
++DRAIN_TIMEOUT_S = 15.0
++
++
++def _hip_torch() -> Optional[Any]:
++    """The already imported ROCm torch with a live HIP context, else None (never imports or initializes torch)."""
++    torch = sys.modules.get("torch")
++    if torch is None:
++        return None
++    try:
++        if not getattr(torch.version, "hip", None):
++            return None
++        if not torch.cuda.is_initialized():
++            return None
++    except Exception:  # noqa: BLE001 - a half-imported torch has nothing to drain
++        return None
++    return torch
++
++
++def _synchronize_all(torch: Any) -> None:
++    for index in range(torch.cuda.device_count()):
++        torch.cuda.synchronize(index)
++
++
++def _terminate_current_process(status: int) -> None:
++    import ctypes
++
++    kernel32 = ctypes.WinDLL("kernel32")
++    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
++    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
++    kernel32.TerminateProcess(kernel32.GetCurrentProcess(), status & 0xFFFFFFFF)
++
++
++def drain_gpu_before_exit(status: int = 0, timeout: float = DRAIN_TIMEOUT_S) -> bool:
++    """Synchronize every HIP device before an ``os._exit`` on Windows; True when the exit may proceed.
++
++    A device that does not drain within ``timeout`` (a hung kernel) would hang ``os._exit`` the same way, so the
++    process is terminated with ``status`` instead. No-op off Windows, without ROCm torch, or before any HIP use."""
++    if sys.platform != "win32":
++        return True
++    torch = _hip_torch()
++    if torch is None:
++        return True
++    errors: list[BaseException] = []
++
++    def _run() -> None:
++        try:
++            _synchronize_all(torch)
++        except BaseException as exc:  # noqa: BLE001 - a failed sync still ends the wait
++            errors.append(exc)
++
++    worker = threading.Thread(target = _run, name = "unsloth-exit-gpu-drain", daemon = True)
++    worker.start()
++    worker.join(timeout)
++    if worker.is_alive() or errors:
++        # A device that cannot drain (or reports an error) leaves work the DLL detach would spin on.
++        for stream in (sys.stdout, sys.stderr):
++            try:
++                stream.flush()
++            except Exception:  # noqa: BLE001
++                pass
++        _terminate_current_process(status)
++    return True
