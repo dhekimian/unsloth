@@ -166,7 +166,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: "Arms M M2: two consecutive MOSS-Image renders at Auto on main"
-        timeout-minutes: 120
+        timeout-minutes: 110
         run: |
           $ErrorActionPreference = "Continue"
           $env:HF_XET_HIGH_PERFORMANCE = "1"
@@ -177,9 +177,16 @@ jobs:
             $o = "$env:AMD_CI_WORK\out\$arm"
             New-Item -ItemType Directory -Force -Path $o | Out-Null
             Remove-Item Env:UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH -ErrorAction SilentlyContinue
-            & $env:AMD_CI_PY -u $p --backend "$env:AMD_CI_WORK\states\$tree\studio\backend" --out-dir $o *>&1 |
-              Out-File -Encoding utf8 "$o\arm.log"
-            Write-Host "arm $arm ($tree) exit $LASTEXITCODE"
+            # Own process with a hard limit: a Windows ROCm process that hit the stride assert was seen not to exit.
+            $proc = Start-Process -FilePath $env:AMD_CI_PY -NoNewWindow -PassThru `
+              -ArgumentList @("-u", $p, "--backend", "$env:AMD_CI_WORK\states\$tree\studio\backend", "--out-dir", $o) `
+              -RedirectStandardOutput "$o\arm.log" -RedirectStandardError "$o\arm.err"
+            if ($proc.WaitForExit(2700000)) { Write-Host "arm $arm ($tree) exit $($proc.ExitCode)" }
+            else {
+              Write-Host "arm $arm ($tree) did not exit in 45 min: killed (record.json is saved before exit)"
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 10
+            }
             Select-String -Path "$o\arm.log" -Pattern "^(RENDER|DONE)" | ForEach-Object { $_.Line.Substring(0, [Math]::Min(400, $_.Line.Length)) } | Write-Host
           }
           Remove-Item Env:UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH -ErrorAction SilentlyContinue
