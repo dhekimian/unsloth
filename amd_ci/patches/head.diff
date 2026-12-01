@@ -1,0 +1,21 @@
+diff --git a/studio/backend/core/inference/diffusion_minimax_h3_image_speed.py b/studio/backend/core/inference/diffusion_minimax_h3_image_speed.py
+index 76ad8ed..affe4bf 100644
+--- a/studio/backend/core/inference/diffusion_minimax_h3_image_speed.py
++++ b/studio/backend/core/inference/diffusion_minimax_h3_image_speed.py
+@@ -265,7 +265,15 @@ def _install(
+         levers.append(f"attention={engaged}")
+     from . import diffusion_int8_attention as int8_attention
+ 
+-    fused = engaged in ("_native_cudnn", "_native_flash")
++    # scratch A/B: UNSLOTH_H3_IMAGE_ROCM_STRIDED=_native_flash|_native_efficient pins that SDPA kernel on ROCm
++    rocm_pin = (os.environ.get("UNSLOTH_H3_IMAGE_ROCM_STRIDED") or "").strip()
++    if rocm_pin in ("_native_flash", "_native_efficient") and strided and getattr(torch.version, "hip", None):
++        transformer.set_attention_backend(rocm_pin)
++        engaged = rocm_pin
++        levers.append(f"rocm_pin={rocm_pin}")
++    else:
++        rocm_pin = ""
++    fused = engaged in ("_native_cudnn", "_native_flash") or bool(rocm_pin)
+     # the env switch also engages over a default SDPA pick (sm75, gfx1151), with the stock q/k norm + RoPE
+     int8_forced = int8_attention.mode(int8_policy) == "force"
+     if (
