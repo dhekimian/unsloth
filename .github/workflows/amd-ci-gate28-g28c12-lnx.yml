@@ -1,0 +1,105 @@
+name: "AMD CI: validate PR 20521"
+
+# Generated from amd_ci/templates/workflow.yml. Edit the PROBE and CRITERIA env
+# values, and the tests/args, rather than the plumbing.
+#
+# Two jobs, because two jobs of this workflow may land on the SAME machine and
+# then share its one GPU:
+#   suites  masks the GPU, so it cannot perturb a measurement running beside it
+#   gpu     is the only job allowed to allocate, and is serialised against every
+#           other run of the same concurrency group
+#
+# They may equally land on different machines: the Linux pool is at least seven
+# (a 24-way matrix ran essentially concurrently across seven distinct hosts).
+# Nothing is shared between them, including the Docker image cache, so a job that
+# pulls an image does not make it available to the next one.
+#
+# This is the LINUX template. For the Windows boxes use
+# `scaffold.py --windows`, which emits templates/workflow_windows.yml.
+#
+# If your change needs no GPU measurement, delete the gpu job. If it needs no
+# test suites, delete suites. Do not delete the gate: it fails rather than
+# skipping, because a skip misreports missing hardware as nothing to see.
+
+on:
+  push:
+    branches: [amd-ci-gate28-g28c12-lnx]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PR: "20521"
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  # Set to "1" for a PR already merged: compares the merge commit to its parent.
+  AMD1_BASE_OVERRIDE: "0aea13383b7d3d3cf7b87969ce19c5c2005810c2"
+  AMD1_HEAD_OVERRIDE: "424470c57afd8ae3058eaa8f251ae92593ef7d19"
+  MERGED: "0"
+  # Set by scaffold.py --patch: base = PATCH_BASE, head = PATCH_BASE plus this diff (relative to the checkout).
+  PATCH_BASE: ""
+  PATCH_FILE: ""
+  PATCH_SHA256: "__PATCH_SHA256__"
+
+jobs:
+
+  gpu:
+    name: "PR 20521 GPU check (shared GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 300
+    # --shared-gpu: no concurrency group, so a co-tenant may share the card.
+    # Correctness only; capability.py reports `exclusive_gpu` as a gap.
+    env:
+      AMD_CI_SHARED_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "pr20521-gpu"
+
+      - name: Hardware gate
+        run: |
+          set -euo pipefail
+          python3 amd_ci/lib/gate.py --no-torch --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 \
+            --out "$AMD_CI_WORK/out/host.json" || \
+          echo "note: gate ran before the venv exists; re-gated after install below"
+
+      - name: Resolve states
+        run: |
+          set -euo pipefail
+          ARGS=""
+          [ "$MERGED" = "1" ] && ARGS="--merged"
+          if [ -n "$PATCH_FILE" ]; then ARGS="--patch-base $PATCH_BASE --patch $GITHUB_WORKSPACE/$PATCH_FILE --patch-sha256 $PATCH_SHA256"; fi
+          python3 amd_ci/lib/states.py --repo "$UPSTREAM" --pr "$PR" $ARGS \
+            --root "$AMD_CI_WORK" --out "$AMD_CI_WORK/out/states.json"
+
+      - name: Environment and host gate (no Studio)
+        run: |
+          set -euo pipefail
+          echo "AMD_CI_PY=$(command -v python3)" >> "$GITHUB_ENV"
+          # No torch here, so rocm/gpu read UNDETERMINED: the criteria gates prove the GPU ran.
+          python3 "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --no-torch --out "$AMD_CI_WORK/out/host.json"
+
+      - name: Differential
+        run: |
+          set +e
+          "$AMD_CI_PY" amd_ci/lib/differential.py \
+            --states "$AMD_CI_WORK/out/states.json" \
+            --probe amd_ci/probes/train5_probe.py \
+            --criteria amd_ci/criteria/amdgate_rocm.py \
+            --out-dir "$AMD_CI_WORK/out/gpu" \
+            --python "$AMD_CI_PY" -- --unit g28c12 --state-repo unsloth --transformers 5.24.0 --trl 1.18.0 --cells env,flm16,l1mbs,l1mbs_off,l1jsdk,l1qdk,l1qdoff,l1cpus,l1cpus_off,l2sort,l2zc,l2hg,l2lm,l2frac,l3ckw,l3ckwm,l3sdpa,l3trim --companion-repo https://github.com/unslothai/unsloth-zoo --companion-base 5e1dbc70ab92fb4c8df7716c73604c0879e2a1a5 --companion-head a0d2068cac9fdf9a9c6cadfb9ba84aff4a01c84a --venv "$AMD_CI_WORK/tvenv" --tests tests/saving/test_export_dispatch.py tests/saving/test_save_method_lora_routing.py tests/test_async_grpo_concurrent_env_rewards.py tests/test_async_grpo_resume.py tests/test_block_swap_install.py tests/test_bnb_shim_matmul4bit_checkpoint.py tests/test_cpu_optimizer_step.py tests/test_fsdp2_half_gather_gloo.py tests/test_fsdp2_native_dcp_resume_gloo.py tests/test_fsdp2_tp_vocab_parallel_dp_gloo.py tests/test_gc_keep_layers_layouts_gloo.py tests/test_gc_keep_layers_pp_interleaved_gloo.py tests/test_gc_skip_auto.py tests/test_gc_skip_auto_dist_cells.py tests/test_gemv_rows_cap_table.py tests/test_grpo_micro_batch_scoring.py tests/test_grpo_pad_is_eos_old_ref_logps.py tests/test_grpo_rollout_tail_cut_hf.py tests/test_grpo_scoring_training_stance.py tests/test_int8_load_in_8bit.py tests/test_layer_major_fsdp2_gloo.py tests/test_merged_hub_destination.py tests/test_nf4_triton_gemv.py tests/test_optimizer_state_offload_zero_copy.py tests/test_prefix_grouper_qwen3_5_tree.py tests/test_qat_distill.py tests/test_reap_prune.py tests/test_server_distillation_fused.py tests/test_sft_default_packing.py tests/test_tp_ep_deterministic_combine.py tests/test_tp_tiled_mlp_gloo.py tests/test_tp_vocab_ce_compact_gloo.py tests/test_trl_cap_sites.py tests/version_compat/test_trl_padding_free_max_length.py --repeat flm16 --extra-pip gguf torchao==0.17.0 --companion-tests tests/security/test_cpu_sr_native_cache_not_peer_writable.py tests/security/test_rl_process_backend_result.py tests/security/test_xet_log_scan_fifo.py tests/test_bitsandbytes_matmul4bit_checkpoint.py tests/test_block_swap_layer_major_provider.py tests/test_cpu_bf16_stochastic_rounding_dtensor.py tests/test_cpu_heap_reuse.py tests/test_cpu_sdpa_causal_right_pad.py tests/test_fused_linear_jsd_candidates.py tests/test_llama_cpp_gpu_cmake_flags.py tests/test_llama_cpp_ui_asset_fallback.py tests/test_packed_experts_own_op.py tests/test_tiling_registry.py tests/test_vllm_speculative_config.py tests/test_vllm_transformers_backend.py --companion-tests-from-head tests/security/test_cpu_sr_native_cache_not_peer_writable.py tests/security/test_rl_process_backend_result.py tests/security/test_xet_log_scan_fifo.py tests/test_fused_linear_jsd_candidates.py !tests/test_llama_cpp_gpu_cmake_flags.py !tests/test_llama_cpp_ui_asset_fallback.py !tests/test_cpu_heap_reuse.py tests/test_bitsandbytes_matmul4bit_checkpoint.py tests/test_vllm_transformers_backend.py tests/test_block_swap_layer_major_provider.py tests/test_cpu_sdpa_causal_right_pad.py !tests/test_tiling_registry.py !tests/test_packed_experts_own_op.py !tests/test_vllm_speculative_config.py tests/test_cpu_bf16_stochastic_rounding_dtensor.py --tests-from-head !tests/test_trl_cap_sites.py !tests/version_compat/test_trl_padding_free_max_length.py !tests/saving/test_export_dispatch.py !tests/saving/test_save_method_lora_routing.py !tests/test_merged_hub_destination.py !tests/test_reap_prune.py !tests/test_sft_default_packing.py !tests/test_qat_distill.py tests/test_bnb_shim_matmul4bit_checkpoint.py tests/test_async_grpo_concurrent_env_rewards.py tests/test_optimizer_state_offload_zero_copy.py tests/test_tp_ep_deterministic_combine.py tests/test_fsdp2_half_gather_gloo.py !tests/test_gc_skip_auto.py !tests/test_gemv_rows_cap_table.py !tests/test_int8_load_in_8bit.py !tests/test_nf4_triton_gemv.py !tests/test_fsdp2_native_dcp_resume_gloo.py tests/test_cpu_optimizer_step.py !tests/test_block_swap_install.py tests/test_gc_keep_layers_pp_interleaved_gloo.py tests/test_layer_major_fsdp2_gloo.py tests/test_grpo_micro_batch_scoring.py !tests/test_grpo_pad_is_eos_old_ref_logps.py tests/test_fsdp2_tp_vocab_parallel_dp_gloo.py tests/test_tp_tiled_mlp_gloo.py tests/test_gc_keep_layers_layouts_gloo.py !tests/test_gc_skip_auto_dist_cells.py tests/test_grpo_rollout_tail_cut_hf.py tests/test_prefix_grouper_qwen3_5_tree.py tests/test_server_distillation_fused.py !tests/test_async_grpo_resume.py tests/test_grpo_scoring_training_stance.py tests/test_tp_vocab_ce_compact_gloo.py !tests/_tiny_fixture_revisions.py
+          cat "$AMD_CI_WORK/out/gpu/VERDICT.md" >> "$GITHUB_STEP_SUMMARY"
+          # A finding keeps the job green; a NON-result (VOID / INCONCLUSIVE) does not.
+          python3 "$GITHUB_WORKSPACE/amd_ci/lib/announce.py" "$AMD_CI_WORK/out/gpu"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr20521-gpu
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
