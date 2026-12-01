@@ -1,0 +1,191 @@
+name: "AMD CI rocm conv3d prebuild fault (Linux gfx1151): base vs head, LTX-2.5 VAE prebuild + decode, oracle sweep"
+
+# base = unslothai/unsloth main at BASE_SHA; head = base plus amd_ci/rpb/fix.diff (int32 launch guard, prebuild child
+# stops at a GPU fault and refuses that variant, LTX-2.x default-on with its kill switch). No secret is referenced; the
+# VAE comes from the public unsloth/LTX-2.5-FP8 repo with token=False. Studio is installed once by its own install.sh
+# at BASE_SHA; both states run on that venv (the diff touches only studio/backend Python files).
+
+on:
+  push:
+    branches: [amd-ci-rocm-conv3d-pb]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: "https://github.com/unslothai/unsloth"
+  BASE_SHA: "27d34286e9cf4bbcc484402580c9bb736aa67cc7"
+  PATCH_SHA256: "f969f78fc7bc791d151d1db5940fa5fa62acbd9bee7f6a147aba7263119bbfa4"
+
+jobs:
+
+  gpu:
+    name: "rocm conv3d prebuild (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 300
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "rpb-lnx"
+
+      - name: States (base, head = base + fix.diff)
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/amd_ci/rpb/fix.diff"
+          got=$(sha256sum "$P" | cut -d' ' -f1)
+          [ "$got" = "$PATCH_SHA256" ] || { echo "FATAL: fix.diff sha256 $got != $PATCH_SHA256"; exit 1; }
+          git clone -q --filter=blob:none "$UPSTREAM" "$AMD_CI_WORK/repo"
+          git -C "$AMD_CI_WORK/repo" worktree add -q --detach "$AMD_CI_WORK/states/base" "$BASE_SHA"
+          git -C "$AMD_CI_WORK/repo" worktree add -q --detach "$AMD_CI_WORK/states/head" "$BASE_SHA"
+          git -C "$AMD_CI_WORK/states/head" apply --whitespace=nowarn "$P"
+          git -C "$AMD_CI_WORK/states/base" log -1 --format='base %H %s'
+          git -C "$AMD_CI_WORK/states/head" diff --stat
+          mkdir -p "$AMD_CI_WORK/out"
+          git -C "$AMD_CI_WORK/states/head" diff --stat > "$AMD_CI_WORK/out/head_diffstat.txt"
+
+      - name: Environment and real gate
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          cd "$AMD_CI_WORK/states/base"
+          export UNSLOTH_STUDIO_HOME="$AMD_CI_WORK/studio"
+          echo "UNSLOTH_STUDIO_HOME=$UNSLOTH_STUDIO_HOME" >> "$GITHUB_ENV"
+          echo "HF_HOME=$AMD_CI_WORK/hf_home" >> "$GITHUB_ENV"
+          export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
+          set +e
+          bash install.sh --local 2>&1 | tail -15
+          rc=${PIPESTATUS[0]}
+          set -e
+          [ "$rc" -eq 0 ] || exit "$rc"
+          V=""
+          for c in "$UNSLOTH_STUDIO_HOME"/unsloth_studio "$UNSLOTH_STUDIO_HOME"/.venv_t5_*; do
+            [ -x "$c/bin/python" ] && { V="$c"; break; }
+          done
+          [ -n "$V" ] || { echo "FATAL: no Studio venv"; exit 1; }
+          echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" -c "import torch, diffusers, triton; print('torch', torch.__version__, 'hip', torch.version.hip, 'diffusers', diffusers.__version__, 'triton', triton.__version__)"
+          "$V/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 --out "$AMD_CI_WORK/out/host.json"
+
+      - name: LTX-2.5 VAE fetch (public, token=False)
+        timeout-minutes: 30
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/ltx"
+          "$AMD_CI_PY" - "$AMD_CI_WORK/ltx_vae" <<'EOF' > "$AMD_CI_WORK/out/ltx/fetch.log" 2>&1
+          import sys, time
+          from huggingface_hub import snapshot_download
+          for i in range(5):
+              try:
+                  print(snapshot_download("unsloth/LTX-2.5-FP8", allow_patterns=["vae/*"], local_dir=sys.argv[1],
+                                          token=False, max_workers=8)); break
+              except Exception as e:
+                  print("retry", i, repr(e)[:300], flush=True); time.sleep(20)
+          else:
+              raise SystemExit(3)
+          EOF
+          echo "fetch rc=$?"; tail -3 "$AMD_CI_WORK/out/ltx/fetch.log"
+          exit 0
+
+      - name: "Unit tests on the real ROCm venv (base expects the new tests to fail, head to pass)"
+        timeout-minutes: 30
+        run: |
+          set +e
+          "$AMD_CI_PY" -m pip install -q pytest > /dev/null 2>&1
+          T="$AMD_CI_WORK/states/head/studio/backend/tests/test_diffusion_rocm_triton_conv3d.py"
+          for s in head base; do
+            cd "$AMD_CI_WORK/states/$s/studio/backend"
+            cp "$T" tests/rpb_head_tests.py
+            timeout 1200 "$AMD_CI_PY" -m pytest -q -p no:cacheprovider tests/rpb_head_tests.py -o addopts= \
+              > "$AMD_CI_WORK/out/pytest_$s.log" 2>&1
+            echo "pytest $s rc=$?"
+            grep -E "^(FAILED|ERROR)|passed|failed" "$AMD_CI_WORK/out/pytest_$s.log" | tail -20
+            rm -f tests/rpb_head_tests.py
+          done
+          exit 0
+
+      - name: "LTX-2.5 prebuild + decode arms (stock A/A, base and head prebuild cold/warm, head default, fp32 ref)"
+        timeout-minutes: 150
+        run: |
+          set +e
+          cd "$AMD_CI_WORK"
+          O="$AMD_CI_WORK/out/ltx"; P="$AMD_CI_WORK/pt"; mkdir -p "$O" "$P"
+          W="$GITHUB_WORKSPACE/amd_ci/probes/rpb/ltx_pb_worker.py"
+          for spec in stock:base:a prebuild:base:a prebuild:base:b prebuild:head:a prebuild:head:b \
+                      default:head:a default:head:b stock:base:b fp32cpu:base:a; do
+            IFS=: read -r arm st rep <<< "$spec"
+            export TRITON_CACHE_DIR="$AMD_CI_WORK/tc_${st}_${arm}"
+            n="${arm}_${st}_${rep}"
+            timeout 3600 "$AMD_CI_PY" -u "$W" --backend "$AMD_CI_WORK/states/$st/studio/backend" --arm "$arm" \
+              --vae-dir "$AMD_CI_WORK/ltx_vae" --out "$O/$n.json" --save "$P/$n.pt" --repeats 3 > "$O/$n.log" 2>&1
+            echo "$n rc=$? hip700=$(grep -c 'Code: 700' "$O/$n.log") specs_logged=$(grep -c 'prebuild child: \[' "$O/$n.log") faults=$(grep -c 'GPU fault' "$O/$n.log")"
+            "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print({k: d.get(k) for k in ('wrapped','prebuild_queued','ready_after_load_s','manifest_keys','manifest_refused','error')}); [print('  ', x.get('phase'), x['s'], round(x['peak_gib'] or 0, 2), x['counts'].get('routed'), '/', x['counts'].get('conv3d_calls'), x['sha']) for x in d.get('decodes', [])]" "$O/$n.json"
+          done
+          mkdir -p "$P/cmp"
+          for n in fp32cpu_base_a stock_base_a prebuild_head_b default_head_b prebuild_base_b; do
+            [ -f "$P/$n.pt" ] && mv "$P/$n.pt" "$P/cmp/$n.pt"
+          done
+          "$AMD_CI_PY" "$GITHUB_WORKSPACE/amd_ci/probes/rpb/cmp_fp32ref.py" --dir "$P/cmp" --out "$O/cmp.json" > "$O/cmp.log" 2>&1
+          echo "cmp rc=$?"
+          "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); [print(k, v.get('clamped', v)) for k, v in d['pairs'].items()]" "$O/cmp.json"
+          rm -rf "$P"
+          exit 0
+
+      - name: "Oracle sweep (small, edge, LTX prebuild specs, near-int32) on head and base"
+        timeout-minutes: 40
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/sweep"
+          for s in head base; do
+            export TRITON_CACHE_DIR="$AMD_CI_WORK/tc_sweep_$s"
+            timeout 1500 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/rpb/conv3d_sweep.py" \
+              --backend "$AMD_CI_WORK/states/$s/studio/backend" --vae-config "$AMD_CI_WORK/ltx_vae/vae/config.json" \
+              --out "$AMD_CI_WORK/out/sweep/$s.json" --large > "$AMD_CI_WORK/out/sweep/$s.log" 2>&1
+            echo "sweep $s rc=$?"
+            "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['n'], 'ok', d['n_ok'], d['routes'], 'worst', d['worst_rel_l2'], 'fault', d['fault']); [print('  NOTOK', c) for c in d['cases'] if not c.get('ok')]; [print('  ', c) for c in d['cases'] if c['kind'].startswith('large')]" "$AMD_CI_WORK/out/sweep/$s.json"
+          done
+          exit 0
+
+      - name: "Root cause in isolation: LTX conv_in on the Wan literal input (head first, then base)"
+        timeout-minutes: 20
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/fault"
+          for s in head base; do
+            export TRITON_CACHE_DIR="$AMD_CI_WORK/tc_fault_$s"
+            timeout 600 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/rpb/fault_probe.py" \
+              --backend "$AMD_CI_WORK/states/$s/studio/backend" --out "$AMD_CI_WORK/out/fault/$s.json" \
+              > "$AMD_CI_WORK/out/fault/$s.log" 2>&1
+            echo "fault $s rc=$?"
+            cat "$AMD_CI_WORK/out/fault/$s.json"; echo
+          done
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rpb-lnx
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 14
+          if-no-files-found: warn

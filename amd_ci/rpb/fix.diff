@@ -1,0 +1,961 @@
+diff --git a/studio/backend/core/inference/diffusion_rocm_triton_conv3d.py b/studio/backend/core/inference/diffusion_rocm_triton_conv3d.py
+index 5ca48573d5..c6c01340d7 100644
+--- a/studio/backend/core/inference/diffusion_rocm_triton_conv3d.py
++++ b/studio/backend/core/inference/diffusion_rocm_triton_conv3d.py
+@@ -16,13 +16,16 @@ instead of compiling inline (135 s Linux / 277 s Windows on the first 480p Wan d
+ load, ``diffusion_vae_prebuild.maybe_kick_video``) compiles every layer's variants in a child process on tiny inputs
+ (the direct kernels take spatial sizes at runtime, so a tiny input compiles the binary a real decode loads) and lists
+ them in a manifest beside the Triton cache; calls route once their variant is listed. A variant first seen during a
+-decode (a tuned literal shape, an encoder conv) is built by a child after the decode goes quiet.
++decode (a tuned literal shape, an encoder conv) is built by a child after the decode goes quiet. A child that hits a
++GPU fault (HIP 700, a poisoned context) stops there, lists that variant as refused in the manifest (MIOpen in every
++later process) and exits non-zero; the variants it never reached go to the next child.
+ ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD=0`` (or ``UNSLOTH_DIFFUSION_VAE_PREBUILD=0``) compiles inline instead.
+ """
+ 
+ from __future__ import annotations
+ 
+ import os
++import sys
+ import threading
+ import time
+ from typing import Any, Optional
+@@ -37,7 +40,9 @@ PREBUILD_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD"
+ SELFCHECK_REL_L2 = 1e-2
+ # Archs / VAE classes routed with the env unset (measured end to end).
+ DEFAULT_ON_ARCHES: tuple = ("gfx1151",)
+-DEFAULT_ON_VAES: tuple = ("AutoencoderKLWan",)
++DEFAULT_ON_VAES: tuple = ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
++# Per-class kill switch of a default-on VAE (0: that class stays on MIOpen while ENABLE_ENV is unset).
++VAE_KILL_ENVS: dict = {"AutoencoderKLLTX2Video": "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_LTX2"}
+ # Archs whose kernel tables were tuned (ROCm/aiter PR #6973); other gfx11 archs borrow them (explicit opt-in only).
+ TUNED_ARCHES = ("gfx1151",)
+ # Free memory kept back beyond the workspace: the larger of these.
+@@ -63,9 +68,10 @@ _LOCK = threading.Lock()
+ _STATE: dict = {}
+ _FAILED: set = set()
+ _DEVICE_OK: dict = {}
+-# Prebuild bookkeeping (one process): variant keys the manifest lists, call -> variant key, variants waiting for a
+-# child, per-variant child attempts, manifest state.
++# Prebuild bookkeeping (one process): variant keys the manifest lists as built / as refused (a child faulted on it),
++# call -> variant key, variants waiting for a child, per-variant child attempts, manifest state.
+ _READY: set = set()
++_REFUSED: set = set()
+ _VKEYS: dict = {}
+ _PENDING: dict = {}
+ _ATTEMPTS: dict = {}
+@@ -81,6 +87,26 @@ MAX_ATTEMPTS = 2
+ PREBUILD_MIN_FREE = 2 << 30
+ # Compile budget of one child (Windows compiles about 2x slower than Linux); the manifest keeps partial progress.
+ PREBUILD_TIMEOUT_S = 1500.0
++# Exit status of a child that stopped at a GPU fault (it already listed the variant as refused).
++FAULT_EXIT = 97
++# A child killed by the fault itself (no Python exception): SIGILL / SIGABRT / SIGBUS / SIGSEGV, Windows abort(),
++# access violation, illegal instruction, fail-fast. Not SIGKILL / SIGTERM: those are our own stop (unload, timeout).
++_CRASH_EXITS = frozenset({-4, -6, -7, -11, 3, 0xC0000005, 0xC000001D, 0xC0000409})
++# Error text of a failed launch that leaves the HIP / CUDA context unusable.
++_GPU_FAULT_MARKERS = (
++    "illegal memory access",
++    "illegal address",
++    "code: 700",
++    "memory access fault",
++    "unspecified launch failure",
++    "device-side assert",
++    "hip error",
++    "cuda error",
++    "hiperror",
++    "cudaerror",
++    "triton error [hip]",
++    "triton error [cuda]",
++)
+ 
+ 
+ def reset_counts() -> None:
+@@ -176,7 +202,8 @@ def plan(
+     contiguous: bool = True,
+ ) -> tuple:
+     """(route, extra bytes the call allocates beyond MIOpen's output, largest element count any kernel indexes).
+-    The route follows ``mod.ALLOW_WINOGRAD`` (set by ``install`` from ``WINOGRAD_ENV``).
++    The route follows ``mod.ALLOW_WINOGRAD`` (set by ``install`` from ``WINOGRAD_ENV``). The element count is the
++    kernels' own launch guard (``_utils.launch_extents``): past ``_INT32_MAX`` the call stays on MIOpen.
+ 
+     y = N*K*OD*P*Q*elt (output, also MIOpen's); copy of x when not contiguous; per route:
+       1x1x1      : the squeezed weight
+@@ -197,8 +224,11 @@ def plan(
+     biggest = max(x_numel, y_numel)
+     if names == "ONE_X_ONE_X_ONE":
+         extra += K * C * elt
++        biggest = max(biggest, K * C)
+     elif names == "GENERAL":
+-        extra += K * (-(-(C * T * R * S) // _BLOCK) * _BLOCK) * elt
++        pack = K * (-(-(C * T * R * S) // _BLOCK) * _BLOCK)
++        extra += pack * elt
++        biggest = max(biggest, pack)
+     else:
+         blocked = N * c_pad * D * H * W
+         if names in ("CBLOCKED_NCDHW", "WINOGRAD_HW_CBLOCKED"):
+@@ -206,12 +236,13 @@ def plan(
+             biggest = max(biggest, blocked)
+         if names == "CBLOCKED_NCDHW":
+             extra += K * 27 * c_pad * elt
++            biggest = max(biggest, K * 27 * c_pad)
+         else:
+             tiles = ((P + 3) // 4) * ((Q + 3) // 4)
+             v = 36 * N * D * tiles * c_pad
+             m = 36 * N * OD * tiles * K
+             extra += v * 2 + m * 4 + 3 * 36 * K * c_pad * 2 + 3 * 36 * K * C * 4
+-            biggest = max(biggest, v, m)
++            biggest = max(biggest, v, m, 3 * 36 * K * c_pad)
+     return route, extra, biggest
+ 
+ 
+@@ -475,6 +506,7 @@ def _refresh(force: bool = False) -> None:
+         data = _read_manifest(path)
+         _PB["mtime"] = mtime
+         _READY.update(k for k in data.get("keys", []) if isinstance(k, str))
++        _REFUSED.update(k for k in (data.get("refused") or {}) if isinstance(k, str))
+         _PB.setdefault("selfcheck", {}).update(
+             {k: bool(v) for k, v in (data.get("selfcheck") or {}).items()}
+         )
+@@ -484,6 +516,7 @@ def _merge_manifest(
+     path: str,
+     keys = (),
+     selfcheck: Optional[dict] = None,
++    refused: Optional[dict] = None,
+ ) -> None:
+     import json
+ 
+@@ -492,9 +525,14 @@ def _merge_manifest(
+     merged = sorted(set(data.get("keys", [])) | set(keys))
+     checks = dict(data.get("selfcheck") or {})
+     checks.update(selfcheck or {})
++    bad = dict(data.get("refused") or {})
++    bad.update(refused or {})
+     tmp = f"{path}.{os.getpid()}.tmp"
++    out = {"keys": merged, "selfcheck": checks}
++    if bad:
++        out["refused"] = bad
+     with open(tmp, "w", encoding = "utf-8") as f:
+-        json.dump({"keys": merged, "selfcheck": checks}, f)
++        json.dump(out, f)
+     for _ in range(5):
+         try:
+             os.replace(tmp, path)
+@@ -739,6 +777,8 @@ def _variant_ready(mod: Any, input: Any, weight: Any, bias: Any, key: tuple, log
+     _refresh()
+     if vk in _READY:
+         return True
++    if vk in _REFUSED:  # a child faulted on this variant: MIOpen, never queued again
++        return False
+     spec = _spec(
+         key[0],
+         key[1],
+@@ -766,7 +806,7 @@ def _note_pending(
+             if _PB.get("timer") is None and not _PB.get("live"):
+                 _arm_timer()
+             return
+-        if vk in _READY or vk in _PB.get("inflight", ()):
++        if vk in _READY or vk in _REFUSED or vk in _PB.get("inflight", ()):
+             return
+         if _ATTEMPTS.get(vk, 0) >= MAX_ATTEMPTS:
+             return
+@@ -823,6 +863,7 @@ def _kick(logger: Any = None) -> bool:
+             }
+             _PB["live"] = True
+             _PB["inflight"] = set(batch)
++            _PB["inflight_specs"] = dict(batch)
+         ok = diffusion_vae_prebuild._spawn(
+             job,
+             logger,
+@@ -848,38 +889,91 @@ def _oom_report_path(manifest: Optional[str]) -> Optional[str]:
+     return f"{manifest}.oom.{os.getpid()}.json" if manifest else None
+ 
+ 
+-def _take_oom_report() -> list:
++def _take_oom_report() -> dict:
++    """The child's report: ``oom`` (no verdict: refunded), ``done`` (reached), ``current`` (launching when it
++    stopped), ``skipped`` (never reached after a fault). Removed once read."""
+     import json
+ 
+     path = _oom_report_path(_manifest_path())
++    out: dict = {"oom": [], "done": [], "current": None}
+     if path is None:
+-        return []
++        return out
+     try:
+         with open(path, "r", encoding = "utf-8") as f:
+-            keys = json.load(f)
++            data = json.load(f)
+     except Exception:  # noqa: BLE001
+-        return []
++        return out
+     try:
+         os.remove(path)
+     except OSError:
+         pass
+-    return [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
++    if isinstance(data, list):
++        data = {"oom": data}
++    if not isinstance(data, dict):
++        return out
++    for k in ("oom", "done", "skipped"):
++        if isinstance(data.get(k), list):
++            out[k] = [v for v in data[k] if isinstance(v, str)]
++    if isinstance(data.get("current"), str):
++        out["current"] = data["current"]
++    return out
+ 
+ 
+-def _child_exit(_exitcode: Any = None) -> None:
+-    oom = _take_oom_report()
++def _child_exit(exitcode: Any = None) -> None:
++    report = _take_oom_report()
++    oom = report["oom"]
++    fault = exitcode == FAULT_EXIT or exitcode in _CRASH_EXITS
++    current = report.get("current")
+     with _PB_LOCK:
++        specs = _PB.pop("inflight_specs", None) or {}
+         _PB["live"] = False
+         _PB["inflight"] = set()
++        logger = _PB.get("logger")
+         for k in oom:
+             if _ATTEMPTS.get(k, 0) > 0:
+                 _ATTEMPTS[k] -= 1
++    requeue: list = []
++    culprit = None
++    if fault:
++        # A crash leaves no Python exception behind: the variant it was launching is the culprit.
++        if exitcode != FAULT_EXIT and current and not current.startswith("selfcheck|"):
++            culprit = current
++            path = _manifest_path()
++            if path is not None:
++                try:
++                    _merge_manifest(
++                        path, refused = {current: f"prebuild child crashed (exit {exitcode})"}
++                    )
++                except OSError:
++                    pass
++        skipped = report.get("skipped")
++        if skipped is None and culprit is not None:
++            reached = set(report.get("done", [])) | set(oom) | {current}
++            skipped = [k for k in specs if k not in reached and not k.startswith("selfcheck|")]
++        # Only after a refusal: each such child retires one variant, so a crash with no culprit (startup, the
++        # self-check) spends the attempts as before instead of respawning forever.
++        requeue = [k for k in skipped or () if k in specs]
+     _refresh(force = True)
+     with _PB_LOCK:
+-        for k in [k for k in _PENDING if k in _READY]:
++        # Never reached: no verdict, so no attempt spent; the next child takes them.
++        for k in requeue:
++            if k in _READY or k in _REFUSED:
++                continue
++            if _ATTEMPTS.get(k, 0) > 0:
++                _ATTEMPTS[k] -= 1
++            _PENDING.setdefault(k, specs[k])
++        for k in [k for k in _PENDING if k in _READY or k in _REFUSED]:
+             del _PENDING[k]
+         if _PENDING:
+             _arm_timer()
++    if fault and logger is not None:
++        logger.warning(
++            "diffusion.rocm_triton_conv3d: prebuild child stopped at a GPU fault (exit %s)%s; "
++            "%d variants go to the next child, the faulting one stays on MIOpen",
++            exitcode,
++            f" while building {culprit}" if culprit else "",
++            len(requeue),
++        )
+ 
+ 
+ def cancel_pending() -> None:
+@@ -941,9 +1035,14 @@ def prebuild(vae: Any, logger: Any = None) -> int:
+             for x in shapes:
+                 try:
+                     vk = _variant_key(mod, x, tuple(w.shape), *args, w.dtype, has_bias, True, arch)
++                    _r, _e, biggest = plan(mod, x, tuple(w.shape), w.element_size(), *args)
+                 except Exception:  # noqa: BLE001
+                     continue
+-                if vk in _READY or vk in queued:
++                # A literal shape tuned for another VAE with the same C can be far past int32 for this layer's K:
++                # the router keeps such a call on MIOpen, so there is nothing to build (and the launch would fault).
++                if biggest > _INT32_MAX:
++                    continue
++                if vk in _READY or vk in _REFUSED or vk in queued:
+                     continue
+                 queued[vk] = _spec(x, tuple(w.shape), *args, w.dtype, has_bias, True, device)
+         with _PB_LOCK:
+@@ -973,11 +1072,10 @@ def _child_device(torch: Any, index: int) -> Any:
+     return torch.device("cuda", index)
+ 
+ 
+-def _report_oom(path: Optional[str], oom: list, key: str) -> None:
+-    """Child side: rewrite the OOM list per skip, so a later kill keeps earlier ones."""
++def _write_child_report(path: Optional[str], report: dict) -> None:
++    """Child side: rewrite the report on every change, so a crash or a kill keeps what came before."""
+     import json
+ 
+-    oom.append(key)
+     if not path:
+         return
+     try:
+@@ -986,39 +1084,111 @@ def _report_oom(path: Optional[str], oom: list, key: str) -> None:
+         )  # a first child may OOM before any manifest write
+         tmp = f"{path}.tmp"
+         with open(tmp, "w", encoding = "utf-8") as f:
+-            json.dump(oom, f)
++            json.dump(report, f)
+         os.replace(tmp, path)
+     except OSError:
+         pass
+ 
+ 
++def _child_log(msg: str) -> None:
++    print(f"diffusion.rocm_triton_conv3d prebuild child: {msg}", file = sys.stderr, flush = True)
++
++
++def _is_gpu_fault(torch: Any, exc: BaseException) -> bool:
++    err = getattr(torch, "AcceleratorError", None)
++    if isinstance(err, type) and isinstance(exc, err):
++        return True
++    msg = str(exc).lower()
++    return any(m in msg for m in _GPU_FAULT_MARKERS)
++
++
++def _context_ok(torch: Any, dev: Any) -> bool:
++    """After a failed launch: can this context still run a kernel (an illegal access poisons it for good)?"""
++    if getattr(dev, "type", "cuda") != "cuda":
++        return True
++    try:
++        torch.cuda.synchronize(dev)
++        torch.ones(1, device = dev).add_(1).item()
++        return True
++    except Exception:  # noqa: BLE001
++        return False
++
++
++def _child_abort(rc: int) -> None:
++    """Exit without interpreter teardown: on a poisoned context Triton's ``CompiledKernel.__del__`` raises again."""
++    for stream in (sys.stdout, sys.stderr):
++        try:
++            stream.flush()
++        except Exception:  # noqa: BLE001
++            pass
++    os._exit(rc)
++
++
+ def _prebuild_child(job: dict) -> None:
+-    """Child side: compile each variant on zeros (no weights), self-check first; the manifest grows per variant."""
++    """Child side: compile each variant on zeros (no weights), self-check first; the manifest grows per variant.
++    Stops at the first GPU fault: that variant is listed as refused and the child exits ``FAULT_EXIT``."""
++    rc = _prebuild_child_run(job)
++    if rc:
++        _child_abort(rc)
++
++
++def _prebuild_child_run(job: dict) -> int:
++    import json
++
+     import torch
+ 
+     dev = _child_device(torch, int(job["device"]))
+     mod = _kernels()
+     if mod is None:
+-        return
++        return 0
+     mod.ALLOW_WINOGRAD = bool(job.get("winograd"))
+     path = job["manifest"]
+     arch = _arch(int(job["device"]))
+-    oom: list = []
++    rpath = job.get("oom_report")
++    report: dict = {"oom": [], "done": [], "current": None}
+     for name in job.get("selfcheck", []):
+         dtype = getattr(torch, name)
+         sk = _sc_key(mod, dtype, arch)
++        report["current"] = "selfcheck|" + sk
++        _write_child_report(rpath, report)
+         try:
+             ok = _selfcheck(torch, mod, dev, dtype)
+         except torch.OutOfMemoryError:  # no verdict: reported, so the parent refunds the attempt
+             torch.cuda.empty_cache()
+-            _report_oom(job.get("oom_report"), oom, "selfcheck|" + sk)
++            report["oom"].append("selfcheck|" + sk)
++            report["current"] = None
++            _write_child_report(rpath, report)
+             continue
+         _merge_manifest(path, selfcheck = {sk: ok})
++        if not ok and not _context_ok(torch, dev):
++            # The self-check failed (MIOpen for this dtype) and took the context with it: nothing more to build.
++            _child_log(
++                f"self-check {name} broke the GPU context ({_STATE.get('selfcheck_error')}); stopping"
++            )
++            report["current"], report["skipped"] = None, []
++            _write_child_report(rpath, report)
++            return FAULT_EXIT
++        report["done"].append("selfcheck|" + sk)
++        report["current"] = None
++        _write_child_report(rpath, report)
++    specs = job.get("specs", [])
+     with torch.no_grad():
+-        for spec in job.get("specs", []):
++        for i, spec in enumerate(specs, 1):
+             dtype = getattr(torch, spec["dtype"])
+             x_shape, w_shape = tuple(spec["x"]), tuple(spec["w"])
+             args = (tuple(spec["stride"]), tuple(spec["padding"]), tuple(spec["dilation"]))
++            try:
++                route = json.loads(spec["key"])[0]
++            except Exception:  # noqa: BLE001
++                route = "?"
++            what = (
++                f"[{i}/{len(specs)}] {route} x={list(x_shape)} w={list(w_shape)} stride={list(args[0])} "
++                f"padding={list(args[1])} dilation={list(args[2])} {spec['dtype']} bias={spec['bias']} "
++                f"aligned={spec.get('aligned', True)}"
++            )
++            _child_log(what)
++            report["current"] = spec["key"]
++            _write_child_report(rpath, report)
+             try:
+                 numel = 1
+                 for v in x_shape:
+@@ -1032,6 +1202,7 @@ def _prebuild_child(job: dict) -> None:
+                     _variant_key(mod, x_shape, w_shape, *args, dtype, spec["bias"], aligned, arch)
+                     != spec["key"]
+                 ):
++                    report["done"].append(spec["key"])
+                     continue
+                 w = torch.zeros(w_shape, device = dev, dtype = dtype)
+                 b = torch.zeros(w_shape[0], device = dev, dtype = dtype) if spec["bias"] else None
+@@ -1041,11 +1212,39 @@ def _prebuild_child(job: dict) -> None:
+                 del x, w, b
+             except torch.OutOfMemoryError:
+                 torch.cuda.empty_cache()
+-                _report_oom(job.get("oom_report"), oom, spec["key"])
++                report["oom"].append(spec["key"])
++                report["current"] = None
++                _write_child_report(rpath, report)
+                 continue
+-            except Exception:  # noqa: BLE001 - this variant stays on MIOpen
++            except Exception as exc:  # noqa: BLE001
++                if _is_gpu_fault(torch, exc) or not _context_ok(torch, dev):
++                    # Every later launch on this context fails too: refuse this variant and leave the rest to a
++                    # fresh child instead of skipping them all here.
++                    reason = f"{type(exc).__name__}: {exc}"[:300]
++                    _child_log(f"GPU fault on {what}: {reason}; refused, stopping")
++                    _merge_manifest(path, refused = {spec["key"]: reason})
++                    report["skipped"] = [s["key"] for s in specs[i:]]
++                    _write_child_report(rpath, report)
++                    return FAULT_EXIT
++                _child_log(f"failed (stays on MIOpen): {type(exc).__name__}: {str(exc)[:300]}")
++                report["done"].append(spec["key"])
++                report["current"] = None
++                _write_child_report(rpath, report)
+                 continue
++            finally:
++                x = w = b = None
+             _merge_manifest(path, keys = (spec["key"],))
++            report["done"].append(spec["key"])
++            report["current"] = None
++            _write_child_report(rpath, report)
++    return 0
++
++
++def _default_on_vae(name: str) -> bool:
++    if name not in DEFAULT_ON_VAES:
++        return False
++    kill = VAE_KILL_ENVS.get(name)
++    return not (kill and (os.environ.get(kill) or "").strip().lower() in _FALSE)
+ 
+ 
+ def install(vae: Any, logger: Any = None) -> int:
+@@ -1053,7 +1252,7 @@ def install(vae: Any, logger: Any = None) -> int:
+     gfx11, or Triton is missing. The device is checked again at call time (speed optims run before placement)."""
+     if vae is None or not requested() or not callable(getattr(vae, "modules", None)):
+         return 0
+-    if _env_mode() is None and type(vae).__name__ not in DEFAULT_ON_VAES:
++    if _env_mode() is None and not _default_on_vae(type(vae).__name__):
+         return 0
+     try:
+         import torch
+diff --git a/studio/backend/core/inference/rocm_triton_conv3d/_utils.py b/studio/backend/core/inference/rocm_triton_conv3d/_utils.py
+index ab16c2f761..5535683021 100644
+--- a/studio/backend/core/inference/rocm_triton_conv3d/_utils.py
++++ b/studio/backend/core/inference/rocm_triton_conv3d/_utils.py
+@@ -3,7 +3,7 @@
+ #
+ # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
+ # aiter/ops/triton/conv/_utils.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
+-# Changes: Conv3D helpers only (Conv2D helpers dropped).
++# Changes: Conv3D helpers only (Conv2D helpers dropped); launch_extents / check_launch, the int32 index-range launch guard.
+ # The vendored portions remain under the MIT License below:
+ #
+ # SPDX-License-Identifier: MIT
+@@ -34,6 +34,13 @@ import torch
+ import triton
+ 
+ BLOCK_K = 64
++# The kernels index every tensor with int32 element offsets: a tensor past this would wrap to a negative offset and
++# fault (gfx1151: HIP 700, illegal memory access).
++INT32_MAX = 2**31 - 1
++
++
++class Conv3dIndexRangeError(ValueError):
++    """A launch whose int32 element offsets could wrap; raised before anything is allocated or launched."""
+ 
+ 
+ _PADDING_MODES = ("zeros", "reflect", "replicate", "circular")
+@@ -228,3 +235,71 @@ def _require_winograd_hw_3d_eligible(name, T, R, S, stride, dilation, C):
+ def _winograd_transform_storage_dtype(dtype: torch.dtype) -> torch.dtype:
+     """Use fp16 Winograd operands for bf16 input to reduce transform error."""
+     return torch.float16 if dtype == torch.bfloat16 else dtype
++
++
++def launch_extents(
++    route,
++    N,
++    C,
++    D,
++    H,
++    W,
++    K_out,
++    T,
++    R,
++    S,
++    OD,
++    P,
++    Q,
++    block_k = BLOCK_K,
++) -> dict:
++    """Element count of every tensor the ``route`` kernels (``Route3D`` name) index with int32 offsets.
++
++    Every unmasked lane's offset is below its tensor's element count (padding taps and tile tails are masked), so a
++    launch is safe iff each count is <= ``INT32_MAX``."""
++    c_pad = -(-C // block_k) * block_k
++    ext = {"input": N * C * D * H * W, "output": N * K_out * OD * P * Q}
++    if route == "ONE_X_ONE_X_ONE":
++        ext["weight"] = K_out * C
++    elif route == "GENERAL":
++        ext["weight pack"] = K_out * (-(-(C * T * R * S) // block_k) * block_k)
++    elif route in ("CBLOCKED_NCDHW", "NDHWC_3X3X3"):
++        ext["weight pack"] = K_out * 27 * c_pad
++        if route == "CBLOCKED_NCDHW":
++            ext["NCDHWc input pack"] = N * c_pad * D * H * W
++    elif route in ("WINOGRAD_HW", "WINOGRAD_HW_CBLOCKED"):
++        tiles = ((P + 3) // 4) * ((Q + 3) // 4)
++        ext["Winograd V"] = 36 * N * D * tiles * c_pad
++        ext["Winograd M"] = 36 * N * OD * tiles * K_out
++        ext["Winograd filter"] = 3 * 36 * K_out * c_pad
++        if route == "WINOGRAD_HW_CBLOCKED":
++            ext["NCDHWc input pack"] = N * c_pad * D * H * W
++    else:
++        raise ValueError(f"unknown conv3d route {route!r}")
++    return ext
++
++
++def check_launch(
++    route,
++    N,
++    C,
++    D,
++    H,
++    W,
++    K_out,
++    T,
++    R,
++    S,
++    OD,
++    P,
++    Q,
++    block_k = BLOCK_K,
++) -> None:
++    """Refuse (``Conv3dIndexRangeError``) a launch any of whose tensors is past the kernels' int32 offsets."""
++    ext = launch_extents(route, N, C, D, H, W, K_out, T, R, S, OD, P, Q, block_k)
++    over = {k: v for k, v in ext.items() if v > INT32_MAX}
++    if over:
++        raise Conv3dIndexRangeError(
++            f"conv3d {route}: {', '.join(f'{k} {v:,}' for k, v in over.items())} elements exceed the kernels' "
++            f"int32 offsets ({INT32_MAX:,}) for input {(N, C, D, H, W)}, weight {(K_out, C, T, R, S)}"
++        )
+diff --git a/studio/backend/core/inference/rocm_triton_conv3d/conv3d.py b/studio/backend/core/inference/rocm_triton_conv3d/conv3d.py
+index 1939769ce4..3dff942434 100644
+--- a/studio/backend/core/inference/rocm_triton_conv3d/conv3d.py
++++ b/studio/backend/core/inference/rocm_triton_conv3d/conv3d.py
+@@ -4,7 +4,8 @@
+ # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
+ # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
+ # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
+-# the H/W Winograd routes are taken only when ALLOW_WINOGRAD is True (off by default: bf16 error 1.45-1.48x MIOpen's).
++# the H/W Winograd routes are taken only when ALLOW_WINOGRAD is True (off by default: bf16 error 1.45-1.48x MIOpen's);
++# every entry runs check_launch (int32 index-range guard) before it allocates or launches.
+ # The vendored portions remain under the MIT License below:
+ #
+ # SPDX-License-Identifier: MIT
+@@ -48,6 +49,8 @@ from ._prepack import (
+ )
+ from ._utils import (
+     BLOCK_K,
++    Conv3dIndexRangeError,  # noqa: F401 - re-exported for callers that tell a refused launch apart
++    check_launch,
+     _alloc_output_3d,
+     _conv3d_dims,
+     _ensure_layout,
+@@ -201,6 +204,7 @@ def conv3d_general(
+     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = layout)
+     x = _ensure_layout(x, layout)
+     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
++    check_launch("GENERAL", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
+ 
+     y = _alloc_output_3d(N, K_out, OD, P, Q, x, layout)
+     bias_fp32 = _prep_bias(bias)
+@@ -261,6 +265,7 @@ def conv3d_1x1x1(
+             f"conv3d_1x1x1 requires 1x1x1 kernel with dilation=1, "
+             f"got {T}x{R}x{S} dilation={dilation}"
+         )
++    check_launch("ONE_X_ONE_X_ONE", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
+ 
+     y = _alloc_output_3d(N, K_out, OD, P, Q, x, layout)
+     bias_fp32 = _prep_bias(bias)
+@@ -312,6 +317,7 @@ def conv3d_ncdhw_cblocked(
+     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
+     if not _is_3x3x3_conv(T, R, S):
+         raise ValueError(f"conv3d_ncdhw_cblocked requires 3x3x3 kernel, got {T}x{R}x{S}")
++    check_launch("CBLOCKED_NCDHW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
+ 
+     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
+     bias_fp32 = _prep_bias(bias)
+@@ -370,6 +376,7 @@ def conv3d_winograd_hw_f4x3(
+     x = _ensure_layout(x, "ncdhw")
+     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
+     _require_winograd_hw_3d_eligible("conv3d_winograd_hw_f4x3", T, R, S, stride, dilation, C)
++    check_launch("WINOGRAD_HW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
+ 
+     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
+     bias_fp32 = _prep_bias(bias)
+@@ -425,6 +432,7 @@ def conv3d_winograd_hw_f4x3_cblocked(
+     _require_winograd_hw_3d_eligible(
+         "conv3d_winograd_hw_f4x3_cblocked", T, R, S, stride, dilation, C
+     )
++    check_launch("WINOGRAD_HW_CBLOCKED", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
+ 
+     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
+     bias_fp32 = _prep_bias(bias)
+diff --git a/studio/backend/tests/test_diffusion_rocm_triton_conv3d.py b/studio/backend/tests/test_diffusion_rocm_triton_conv3d.py
+index 5127b45d6e..27c6932a16 100644
+--- a/studio/backend/tests/test_diffusion_rocm_triton_conv3d.py
++++ b/studio/backend/tests/test_diffusion_rocm_triton_conv3d.py
+@@ -110,6 +110,26 @@ def test_default_on_for_gfx1151_and_measured_vaes_only(gpu, monkeypatch):
+     assert R.install(_vae()) == 0
+ 
+ 
++def test_ltx2_vae_is_default_on_with_its_own_kill_switch(gpu, monkeypatch):
++    """LTX-2.x joins Wan once its prebuild routes every conv (gfx1151: 42/42); UNSLOTH_..._LTX2=0 keeps it on
++    MIOpen without touching Wan, and the global switch still turns everything off."""
++    assert R.DEFAULT_ON_VAES == ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
++    ltx = type("AutoencoderKLLTX2Video", (torch.nn.Module,), {})
++    wan = type("AutoencoderKLWan", (torch.nn.Module,), {})
++
++    def vae(cls):
++        v = cls()
++        v.conv = torch.nn.Conv3d(8, 8, 3, padding = 1)
++        return v
++
++    assert R.install(vae(ltx)) == 1 and R.install(vae(wan)) == 1
++    monkeypatch.setenv(R.VAE_KILL_ENVS["AutoencoderKLLTX2Video"], "0")
++    assert R.install(vae(ltx)) == 0 and R.install(vae(wan)) == 1
++    monkeypatch.delenv(R.VAE_KILL_ENVS["AutoencoderKLLTX2Video"])
++    monkeypatch.setenv(R.ENABLE_ENV, "0")
++    assert R.install(vae(ltx)) == 0
++
++
+ def test_env_on_routes_any_vae_class(gpu, monkeypatch):
+     monkeypatch.setenv(R.ENABLE_ENV, "1")
+     assert R.install(_vae()) == 2
+@@ -566,7 +586,7 @@ def cold(gpu, monkeypatch, tmp_path):
+     from core.inference import diffusion_vae_prebuild as VP
+ 
+     monkeypatch.setattr(VP, "_spawn", spawn)
+-    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS):
++    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS, getattr(R, "_REFUSED", set())):
+         d.clear()
+     R._PB.clear()
+     for k in [k for k in R._STATE if isinstance(k, tuple)]:
+@@ -574,7 +594,7 @@ def cold(gpu, monkeypatch, tmp_path):
+     gpu.kicks = kicks
+     yield gpu
+     R.cancel_pending()
+-    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS):
++    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS, getattr(R, "_REFUSED", set())):
+         d.clear()
+     R._PB.clear()
+ 
+@@ -879,3 +899,273 @@ def test_video_load_kicks_the_router_prebuild_and_unload_cancels(cold, monkeypat
+     R._arm_timer()
+     VP.cancel_all("video")
+     assert not R._PENDING and R._PB.get("timer") is None
++
++
++# ---- int32 launch guard and a prebuild child that hits a GPU fault ----
++
++# LTX-2.5 decoder conv_in (128 -> 1024, causal padding (0, 1, 1)) on the Wan prepack literal input 128x123x136x240:
++# 4,044,226,560 output elements, past the kernels' int32 offsets (gfx1151 HIP 700 in the prebuild child).
++_LTX_CONV_IN = ((1024, 128, 3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1))
++_WAN_PREPACK_LITERAL = (1, 128, 123, 136, 240)
++_HIP_700 = "Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access was encountered"
++
++
++def _vendored():
++    pytest.importorskip("triton")
++    cfg = pytest.importorskip("core.inference.rocm_triton_conv3d._config")
++    from core.inference.rocm_triton_conv3d import _utils, conv3d as real
++
++    return cfg, _utils, real
++
++
++@pytest.mark.parametrize(
++    "x, w, stride, padding, ok",
++    [
++        (_WAN_PREPACK_LITERAL, _LTX_CONV_IN[0], (1, 1, 1), (0, 1, 1), False),  # y: 4.04e9 elements
++        (
++            (1, 128, 123, 136, 240),
++            (48, 128, 3, 3, 3),
++            (1, 1, 1),
++            (0, 1, 1),
++            True,
++        ),  # Wan's own conv_out
++        (
++            (1, 1024, 1, 1300, 1700),
++            (512, 1024, 1, 1, 1),
++            (1, 1, 1),
++            (0, 0, 0),
++            False,
++        ),  # x: 2.26e9 (1x1x1)
++        ((1, 32, 2, 8, 8), (1024, 32, 7, 1, 1), (1, 1, 1), (3, 0, 0), True),  # general, small
++        (
++            (2, 600, 1, 1300, 1400),
++            (8, 600, 1, 3, 3),
++            (1, 1, 1),
++            (0, 1, 1),
++            False,
++        ),  # general: x 2.18e9
++        (
++            (1, 65, 3, 1, 1),
++            (650000, 65, 3, 3, 3),
++            (1, 1, 1),
++            (0, 1, 1),
++            False,
++        ),  # weight pack 650000*27*128
++    ],
++)
++def test_launch_guard_refuses_any_int32_index_overflow_before_allocating(
++    monkeypatch, x, w, stride, padding, ok
++):
++    """Every vendored entry point checks that no tensor its kernels index with int32 offsets passes INT32_MAX,
++    before allocating the output; an in-range shape reaches its launcher. Meta tensors: no GPU, no memory."""
++    cfg, U, real = _vendored()
++    monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
++    monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
++    monkeypatch.setattr(real, "_validate_conv_devices", lambda *a, **k: None)
++    launched = []
++    for name in (
++        "_launch_1x1x1_3d",
++        "_launch_general_3d",
++        "_launch_3x3x3_cblocked",
++        "_launch_winograd_hw_f4x3",
++    ):
++        monkeypatch.setattr(real, name, lambda *a, _n = name, **k: launched.append(_n))
++    monkeypatch.setattr(
++        real, "prepack_ncdhw_to_cblocked", lambda t, b: (t, -(-t.shape[1] // b) * b)
++    )
++    xt = torch.empty(x, device = "meta", dtype = torch.bfloat16)
++    wt = torch.empty(w, device = "meta", dtype = torch.bfloat16)
++    if ok:
++        real._route_and_run(xt, wt, None, stride, padding, (1, 1, 1), "none", 64, "ncdhw")
++        assert len(launched) == 1
++    else:
++        with pytest.raises(U.Conv3dIndexRangeError, match = "int32"):
++            real._route_and_run(xt, wt, None, stride, padding, (1, 1, 1), "none", 64, "ncdhw")
++        assert not launched
++
++
++def test_router_plan_and_launch_guard_agree_on_every_route(monkeypatch):
++    """The router's per-call int32 check (plan) and the kernels' own launch guard use the same extents."""
++    cfg, U, real = _vendored()
++    monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
++    monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
++    k = _Kernels()
++    seen = set()
++    for wino in (False, True):
++        monkeypatch.setattr(real, "ALLOW_WINOGRAD", wino)
++        for w, x in WAN_720 + [(list(_LTX_CONV_IN[0]), list(_WAN_PREPACK_LITERAL))]:
++            for pad in ((0, 0, 0), (0, 1, 1)):
++                if w[3] == 1 and pad != (0, 0, 0):
++                    continue
++                route, _extra, biggest = R.plan(k, tuple(x), tuple(w), 2, (1, 1, 1), pad, (1, 1, 1))
++                OD, P, Q = real._out_dhw(*x[2:], *w[2:], (1, 1, 1), pad, (1, 1, 1))
++                ext = U.launch_extents(route.name, *x, w[0], *w[2:], OD, P, Q, 64)
++                assert biggest == max(ext.values()), (route.name, x, w)
++                seen.add(route.name)
++    assert {"ONE_X_ONE_X_ONE", "GENERAL", "CBLOCKED_NCDHW"} <= seen and any(
++        s.startswith("WINOGRAD") for s in seen
++    )
++
++
++def _ltx_conv_in_vae():
++    vae = torch.nn.Module()
++    vae.decoder = torch.nn.ModuleList(
++        [torch.nn.Conv3d(128, 1024, 3, padding = (0, 1, 1), device = "meta", dtype = torch.bfloat16)]
++    )
++    return vae
++
++
++def test_prebuild_never_queues_an_input_the_router_would_refuse(cold, monkeypatch):
++    """A tuned literal shape borrowed from another VAE (same C) can be far past int32 for this layer's K."""
++    pytest.importorskip("triton")
++    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
++    vae = _ltx_conv_in_vae()
++    assert R.install(vae) == 1
++    assert R.prebuild(vae) > 0
++    mod = R._kernels()
++    for s in cold.kicks[-1]["specs"]:
++        _r, _e, biggest = R.plan(mod, s["x"], s["w"], 2, s["stride"], s["padding"], s["dilation"])
++        assert biggest <= R._INT32_MAX, s["x"]
++    assert list(_WAN_PREPACK_LITERAL) not in [s["x"] for s in cold.kicks[-1]["specs"]]
++
++
++class _FaultingKernels(_Kernels):
++    """A launch on ``bad`` faults like gfx1151 did; the context is poisoned after it (every later call errors)."""
++
++    def __init__(self, bad):
++        super().__init__()
++        self.bad, self.poisoned, self.seen = tuple(bad), False, []
++
++    def conv3d(self, x, w, b, stride, padding, dilation):
++        self.seen.append(tuple(x.shape))
++        if self.poisoned or tuple(x.shape) == self.bad:
++            self.poisoned = True
++            raise RuntimeError(_HIP_700)
++        return super().conv3d(x, w, b, stride, padding, dilation)
++
++
++# One cblocked layer: its tiny inputs give three variants (Triton's D*H*W int class 1, plain, multiple of 16).
++_W64 = (64, 64, 3, 3, 3)
++_TINY64 = [(1, 64, 1, 1, 1), (1, 64, 1, 1, 3), (1, 64, 1, 4, 4)]
++
++
++def _conv64_vae():
++    vae = torch.nn.Module()
++    vae.decoder = torch.nn.ModuleList([torch.nn.Conv3d(64, 64, 3, padding = 1, dtype = torch.bfloat16)])
++    return vae
++
++
++def _job(
++    cold,
++    shapes,
++    w = _W64,
++):
++    pytest.importorskip("triton")
++    path = R._manifest_path()
++    mod = R._kernels()
++    specs = []
++    for x in shapes:
++        s = R._spec(x, w, _O3, _O3, _O3, torch.bfloat16, True, True, 0)
++        s["key"] = R._variant_key(mod, x, w, _O3, _O3, _O3, torch.bfloat16, True, True)
++        specs.append(s)
++    return {
++        "device": 0,
++        "manifest": path,
++        "oom_report": R._oom_report_path(path),
++        "winograd": False,
++        "selfcheck": [],
++        "specs": specs,
++    }
++
++
++def test_child_stops_at_the_first_gpu_fault_and_refuses_that_variant(cold, monkeypatch, capsys):
++    """HIP 700 poisons the context: the child logs each spec, stops at the fault instead of skipping every later
++    variant, records the faulting variant as refused in the manifest, and exits non-zero."""
++    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
++    shapes = _TINY64
++    job = _job(cold, shapes)
++    fake = _FaultingKernels(bad = shapes[1])
++    monkeypatch.setitem(R._STATE, "mod", fake)
++    exits = []
++    monkeypatch.setattr(R, "_child_abort", lambda rc: exits.append(rc))
++    keys = [s["key"] for s in job["specs"]]
++    assert len(set(keys)) == len(keys) == 3
++    R._prebuild_child(job)
++    assert fake.seen == shapes[:2], "the child kept launching on a poisoned context"
++    data = R._read_manifest(job["manifest"])
++    assert data["keys"] == [keys[0]]
++    assert list(data.get("refused", {})) == [keys[1]]
++    assert exits and exits[0] != 0
++    err = capsys.readouterr().err
++    for x in shapes[:2]:
++        assert str(list(x)) in err, err  # each spec is logged before its launch
++    assert "700" in err
++
++
++def test_a_fault_refunds_the_variants_the_child_never_reached_and_refuses_only_the_culprit(
++    cold, monkeypatch
++):
++    """The parent re-queues the variants a faulting child never reached, without charging them an attempt,
++    keeps #20521's OOM refunds, and a fresh process never queues the refused variant again."""
++    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
++    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
++    monkeypatch.setattr(R, "_child_abort", lambda rc: None)
++    monkeypatch.setattr(R, "_literal_inputs", lambda *a, **k: [])
++    vae = _conv64_vae()
++    R._merge_manifest(R._manifest_path(), selfcheck = {R._sc_key(R._kernels(), torch.bfloat16): True})
++    assert R.install(vae) == 1
++    n = R.prebuild(vae)
++    assert n == 3
++    job = cold.kicks[-1]
++    specs = job["specs"]
++    bad = specs[1]
++    fake = _FaultingKernels(bad = bad["x"])
++    monkeypatch.setitem(R._STATE, "mod", fake)
++    R._prebuild_child(job)
++    R._child_exit(R.FAULT_EXIT)
++    data = R._read_manifest(R._manifest_path())
++    assert list(data["refused"]) == [bad["key"]] and data["keys"] == [specs[0]["key"]]
++    rest = {s["key"] for s in specs[2:]}
++    assert set(R._PENDING) == rest, "the unreached variants must go to the next child"
++    assert all(R._ATTEMPTS.get(k, 0) == 0 for k in rest)
++    assert R._ATTEMPTS.get(bad["key"]) == 1
++    # next child (healthy context) builds the rest
++    fake.poisoned, fake.bad = False, ()
++    assert R._kick() is True
++    R._prebuild_child(cold.kicks[-1])
++    R._child_exit(0)
++    data = R._read_manifest(R._manifest_path())
++    assert set(data["keys"]) == {specs[0]["key"]} | rest and not R._PENDING
++    # a new process: the refused variant is never queued again, everything else is ready
++    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS):
++        d.clear()
++    R._REFUSED.clear()
++    R._PB.clear()
++    cold.kicks.clear()
++    assert R.prebuild(vae) == 0 and not cold.kicks
++
++
++def test_a_crashed_child_refuses_the_variant_it_was_launching(cold, monkeypatch):
++    """A child killed by the fault itself (SIGSEGV / abort, no Python exception) still names the in-flight
++    variant: the parent refuses it and re-queues the rest; a kill by unload / timeout (SIGKILL) refuses nothing."""
++    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
++    monkeypatch.setattr(R, "_literal_inputs", lambda *a, **k: [])
++    vae = _conv64_vae()
++    R._merge_manifest(R._manifest_path(), selfcheck = {R._sc_key(R._kernels(), torch.bfloat16): True})
++    R.install(vae)
++    R.prebuild(vae)
++    specs = cold.kicks[-1]["specs"]
++    report = cold.kicks[-1]["oom_report"]
++    R._write_child_report(
++        report, {"oom": [], "done": [specs[0]["key"]], "current": specs[1]["key"]}
++    )
++    R._child_exit(-9)  # SIGKILL: our own stop, no verdict
++    assert not R._read_manifest(R._manifest_path()).get("refused")
++    R.cancel_pending()
++    R.prebuild(vae)
++    R._write_child_report(
++        report, {"oom": [], "done": [specs[0]["key"]], "current": specs[1]["key"]}
++    )
++    R._child_exit(-11)  # SIGSEGV
++    assert list(R._read_manifest(R._manifest_path())["refused"]) == [specs[1]["key"]]
++    assert {s["key"] for s in specs[2:]} <= set(R._PENDING) and specs[1]["key"] not in R._PENDING
