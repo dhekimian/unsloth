@@ -23,7 +23,7 @@ name: "AMD CI: validate PR 0"
 
 on:
   push:
-    branches: [amd-ci-pr0]
+    branches: [amd-ci-h3rocm-strided]
   workflow_dispatch:
 
 permissions:
