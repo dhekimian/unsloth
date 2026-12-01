@@ -1,0 +1,188 @@
+From d0b70f46c6b0e73b5b43c608843931e42adf63be Mon Sep 17 00:00:00 2001
+From: Daniel Han <danielhanchen@gmail.com>
+Date: Tue, 1 Dec 2026 06:29:24 -0800
+Subject: [PATCH] Studio ROCm weight pitch: pad before a child runs outside
+ forward (MOSS-Image second render crash on gfx1151)
+
+MOSS-Image calls transformer.refine_text (-> text_embedder) before the first
+transformer forward, so its compiled text blocks traced on contiguous weights;
+the pitch pre-hook then re-strided them to K + 64 and the next render failed
+assert_size_stride. The one-shot pad now also fires on each direct child's
+first call; kill switch UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH=0 unchanged.
+---
+ .../inference/diffusion_rocm_weight_pitch.py  | 27 +++++-
+ .../tests/test_diffusion_rocm_weight_pitch.py | 94 +++++++++++++++++++
+ 2 files changed, 118 insertions(+), 3 deletions(-)
+
+diff --git a/studio/backend/core/inference/diffusion_rocm_weight_pitch.py b/studio/backend/core/inference/diffusion_rocm_weight_pitch.py
+index 022ef21e37..5c977b37a5 100644
+--- a/studio/backend/core/inference/diffusion_rocm_weight_pitch.py
++++ b/studio/backend/core/inference/diffusion_rocm_weight_pitch.py
+@@ -15,6 +15,7 @@ guards its loaded rows the same way; enabled but unreadable keeps every weight c
+ from __future__ import annotations
+ 
+ import os
++import weakref
+ from typing import Any, Optional
+ 
+ PITCH_ENV = "UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH"
+@@ -30,6 +31,7 @@ TABLE_STEM_TOKENS = {
+ }
+ STATS = {"padded": 0, "bytes": 0, "skipped_table": 0, "skipped_other": 0, "calls": 0, "oom": 0}
+ _HOOK_ATTR = "_unsloth_weight_pitch_hook"
++_CHILD_HOOKS_ATTR = "_unsloth_weight_pitch_child_hooks"
+ _DEVICE_TYPES = ("cuda",)
+ 
+ 
+@@ -143,24 +145,43 @@ def install(
+     if pitch(_arch(0)) <= 0:
+         return 0
+ 
++    # Weak: the children's hooks would otherwise keep the whole denoiser alive in a cycle past unload.
++    root_ref = weakref.ref(module)
++
+     def hook(mod, args):
++        # The root's own hook pads ``mod`` (as before, so a deepcopied denoiser pads itself); a child's pads its root.
++        root = mod if _HOOK_ATTR in mod.__dict__ else root_ref()
++        if root is None or root.__dict__.get(_HOOK_ATTR) is False:
++            return
+         try:
+             import torch
+             if _must_defer(torch):
+                 return  # stay armed: pad on the next eager, non-captured forward
+         except Exception:  # noqa: BLE001 - fall through to a single pad attempt
+             pass
+-        handle = mod.__dict__.get(_HOOK_ATTR)
++        handle = root.__dict__.get(_HOOK_ATTR)
+         if handle:
+             handle.remove()
+-        mod.__dict__[_HOOK_ATTR] = False
++        root.__dict__[_HOOK_ATTR] = False
++        for child_handle in root.__dict__.pop(_CHILD_HOOKS_ATTR, ()):
++            child_handle.remove()
+         try:
+-            pad_weights(mod, logger, family = family)
++            pad_weights(root, logger, family = family)
+         except Exception as exc:  # noqa: BLE001 - every weight is still a valid (padded or contiguous) tensor
+             if logger is not None:
+                 logger.warning("diffusion.rocm_weight_pitch: skipped: %s", exc)
+ 
++    import torch
++
+     module.__dict__[_HOOK_ATTR] = module.register_forward_pre_hook(hook)
++    # A method that calls a child outside forward (MOSS-Image ``refine_text`` -> ``text_embedder``) runs before the
++    # first forward; its compiled blocks would trace on the contiguous weights and fail their stride asserts once the
++    # pad lands. The same one-shot pad on each direct child's first call keeps every trace on the final strides.
++    module.__dict__[_CHILD_HOOKS_ATTR] = [
++        child.register_forward_pre_hook(hook)
++        for child in module.children()
++        if any(type(m) is torch.nn.Linear for m in child.modules())
++    ]
+     return 1
+ 
+ 
+diff --git a/studio/backend/tests/test_diffusion_rocm_weight_pitch.py b/studio/backend/tests/test_diffusion_rocm_weight_pitch.py
+index 0985a8411f..7f1698bd44 100644
+--- a/studio/backend/tests/test_diffusion_rocm_weight_pitch.py
++++ b/studio/backend/tests/test_diffusion_rocm_weight_pitch.py
+@@ -415,3 +415,97 @@ def test_arch_accepts_amd_sdk_wheel_without_version_hip(monkeypatch):
+     assert wp._arch(0) == "gfx1151"
+     monkeypatch.setattr(torch, "__version__", "2.9.0+cu130")
+     assert wp._arch(0) is None
++
++
++class _TextRefiner(torch.nn.Module):
++    def __init__(self):
++        super().__init__()
++        self.lin = torch.nn.Linear(3072, 3072, dtype = torch.bfloat16)
++        self.seen: list = []
++
++    def forward(self, x):
++        self.seen.append(self.lin.weight.stride())
++        return self.lin(x)
++
++
++class _RefineFirst(torch.nn.Module):
++    """MOSS-Image's shape: ``refine_text`` calls a child outside forward, before the first forward."""
++
++    def __init__(self):
++        super().__init__()
++        self.text_embedder = _TextRefiner()
++        self.block = torch.nn.Linear(3072, 3072, dtype = torch.bfloat16)
++        self.seen: list = []
++
++    def refine_text(self, x):
++        return self.text_embedder(x)
++
++    def forward(self, x, refined):
++        self.seen.append(self.block.weight.stride())
++        return self.block(x) + refined
++
++
++def _render(model):
++    x = torch.randn(2, 3072, dtype = torch.bfloat16)
++    return model(x, model.refine_text(x))
++
++
++def test_child_called_before_first_forward_sees_final_strides(gfx):
++    # A compiled text block traced on the contiguous weight failed assert_size_stride on the second render (gfx1151).
++    model = _RefineFirst()
++    assert wp.install(model, family = "moss-image") == 1
++    for _ in range(3):
++        _render(model)
++    padded = (3072 + 64, 1)
++    assert model.text_embedder.seen == [padded] * 3
++    assert model.seen == [padded] * 3
++    assert wp.STATS["calls"] == 1
++
++
++def test_child_hooks_removed_after_the_pad(gfx):
++    model = _RefineFirst()
++    assert wp.install(model) == 1
++    assert model.text_embedder._forward_pre_hooks and model._forward_pre_hooks
++    model.refine_text(torch.randn(2, 3072, dtype = torch.bfloat16))
++    assert not model.text_embedder._forward_pre_hooks and not model._forward_pre_hooks
++    assert model.__dict__[wp._HOOK_ATTR] is False and wp._CHILD_HOOKS_ATTR not in model.__dict__
++    assert (
++        not model.block._forward_pre_hooks
++    )  # Linear children of the root are hooked too, and released
++
++
++def test_kill_switch_keeps_children_unhooked(gfx, monkeypatch):
++    monkeypatch.setenv(wp.PITCH_ENV, "0")
++    model = _RefineFirst()
++    assert wp.install(model) == 0
++    assert not model.text_embedder._forward_pre_hooks and not model._forward_pre_hooks
++    _render(model)
++    assert model.text_embedder.seen == [(3072, 1)] and wp.STATS["calls"] == 0
++
++
++def test_child_hook_stays_armed_while_compiling(gfx, monkeypatch):
++    model = _RefineFirst()
++    assert wp.install(model) == 1
++    compiling = {"on": True}
++    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: compiling["on"])
++    model.refine_text(torch.randn(2, 3072, dtype = torch.bfloat16))
++    assert model.text_embedder.lin.weight.is_contiguous() and wp.STATS["calls"] == 0
++    assert model.text_embedder._forward_pre_hooks
++    compiling["on"] = False
++    model.refine_text(torch.randn(2, 3072, dtype = torch.bfloat16))
++    assert _padded(model.text_embedder.lin) and _padded(model.block) and wp.STATS["calls"] == 1
++
++
++def test_hooks_do_not_keep_the_denoiser_alive(gfx):
++    import gc
++    import weakref
++
++    model = _RefineFirst()
++    assert wp.install(model) == 1
++    ref = weakref.ref(model)
++    gc.disable()
++    try:
++        del model
++        assert ref() is None  # freed by refcount alone, no cycle through the child hooks
++    finally:
++        gc.enable()
+-- 
+2.43.0
+
