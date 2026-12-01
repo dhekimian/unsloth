@@ -1,5 +1,6 @@
 name: "AMD CI r15 fp32ref (Linux gfx1151): LTX-2.5 VAE decode, MIOpen bf16 vs Triton bf16 vs fp32 reference"
 
+# Round 2: shipped prebuild path cold cost (empty then warm Triton cache), stock + triton shas for identity.
 # Accuracy only. No secret is referenced; the VAE comes from the public unsloth/LTX-2.5-FP8 repo with token=False.
 # Studio main is installed with its own install.sh at BASE_SHA.
 #   item r15-neon4#1 follow-up: the same bf16 latent decoded by MIOpen bf16 (shipped), Triton conv3d bf16, MIOpen fp32
@@ -86,7 +87,7 @@ jobs:
           echo "fetch rc=$?"; tail -3 "$AMD_CI_WORK/out/ltx/fetch.log"
           exit 0
 
-      - name: "r15-neon4#1 fp32ref: decode the same latent seven ways"
+      - name: "r15-neon4#1 fp32ref: prebuild path cold cost (Linux)"
         timeout-minutes: 150
         run: |
           set +e
@@ -96,12 +97,14 @@ jobs:
           W="$GITHUB_WORKSPACE/amd_ci/probes/r15/ltx_fp32ref_worker.py"
           B="$AMD_CI_WORK/states/head/studio/backend"
           LAT="1,128,16,16,24"
-          for spec in fp32gpu:a stock:a triton:a stock:b triton:b fp32gpu:b fp32cpu:a; do
+          for spec in stock:a triton:a prebuild:a prebuild:b; do
             a=${spec%%:*}; r=${spec##*:}
+            export TRITON_CACHE_DIR="$AMD_CI_WORK/triton_cache"
+            [ "$a" = prebuild ] && export TRITON_CACHE_DIR="$AMD_CI_WORK/triton_cache_prebuild"
             timeout 3600 "$AMD_CI_PY" -u "$W" --backend "$B" --arm $a --vae-dir "$AMD_CI_WORK/ltx_vae" \
               --latent "$LAT" --out "$O/${a}_${r}.json" --save "$P/${a}_${r}.pt" > "$O/${a}_${r}.log" 2>&1
             echo "$a $r rc=$?"
-            "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print({k: d.get(k) for k in ('wrapped','param_dtype','decode1_s','decode2_s','counts2','inproc_bit_equal','inproc_max_abs','nonfinite','out_sha','error')})" "$O/${a}_${r}.json"
+            "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print({k: d.get(k) for k in ('wrapped','param_dtype','decode1_s','decode2_s','counts2','inproc_bit_equal','inproc_max_abs','nonfinite','out_sha','prebuild_queued','ready_after_load_s','ready_timed_out','decode_warm1_s','counts1','counts_warm1','cold_out_sha','cache_files_at_start','error')})" "$O/${a}_${r}.json"
           done
           "$AMD_CI_PY" "$GITHUB_WORKSPACE/amd_ci/probes/r15/cmp_fp32ref.py" --dir "$P" --out "$O/cmp.json" > "$O/cmp.log" 2>&1
           echo "cmp rc=$?"
