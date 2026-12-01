@@ -1,0 +1,57 @@
+diff --git a/tests/test_cpu_optimizer_step.py b/tests/test_cpu_optimizer_step.py
+index 4e9b47338..712076acb 100644
+--- a/tests/test_cpu_optimizer_step.py
++++ b/tests/test_cpu_optimizer_step.py
+@@ -27,7 +27,11 @@ def _load():
+     return module
+ 
+ 
+-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
++# The CPU step is CUDA only: _blocker refuses ROCm ("no CUDA device"), so its engine never runs there.
++_ROCM = bool(getattr(torch.version, "hip", None)) or "rocm" in str(torch.__version__).lower()
++cuda = pytest.mark.skipif(
++    not torch.cuda.is_available() or _ROCM, reason = "needs CUDA (the CPU step refuses ROCm)"
++)
+ 
+ 
+ def _zoo():
+@@ -105,6 +109,9 @@ def _gate(
+ ):
+     """_blocker with CUDA present and every other gate open, so only the condition under test can refuse."""
+     monkeypatch.setattr(m.torch.cuda, "is_available", lambda: True)
++    # A CUDA build, also on ROCm hosts: the "rocm" case below puts the ROCm tag back.
++    monkeypatch.setattr(m.torch.version, "hip", None)
++    monkeypatch.setattr(m.torch, "__version__", "2.11.0+cu128")
+     monkeypatch.setattr(m, "_zoo_sr", lambda: object())
+     monkeypatch.setattr(m, "_select_owned", lambda *a, **k: [])
+     for key in (
+diff --git a/tests/test_optimizer_state_offload_zero_copy.py b/tests/test_optimizer_state_offload_zero_copy.py
+index bd6d5fa74..5fef3acc3 100644
+--- a/tests/test_optimizer_state_offload_zero_copy.py
++++ b/tests/test_optimizer_state_offload_zero_copy.py
+@@ -300,7 +300,8 @@ def test_unmappable_memory_falls_back_to_the_ring(monkeypatch):
+         for p in params:
+             p.grad = torch.ones_like(p)
+         optimizer.step()
+-    assert offloader.zero_copy_steps == 0 and offloader.zero_copy_failed
++    # ROCm never plans zero copy, so nothing is mapped there and nothing can fail.
++    assert offloader.zero_copy_steps == 0 and offloader.zero_copy_failed is _ENGAGES
+     assert offloader.overlapped_steps == _n(2)
+ 
+ 
+diff --git a/tests/test_prefix_grouper_qwen3_5_tree.py b/tests/test_prefix_grouper_qwen3_5_tree.py
+index fb11726d7..178aadcca 100644
+--- a/tests/test_prefix_grouper_qwen3_5_tree.py
++++ b/tests/test_prefix_grouper_qwen3_5_tree.py
+@@ -46,6 +46,11 @@ def recurrent_gated_delta_rule(
+     **kwargs,
+ ):
+     dtype = query.dtype
++    if key.shape[2] != value.shape[2]:
++        # transformers 5.24 passes num_k_heads < num_v_heads (its op expands them); each k head serves
++        # num_v_heads // num_k_heads consecutive v heads, as in torch_chunk_gated_delta_rule.
++        query = query.repeat_interleave(value.shape[2] // key.shape[2], dim = 2)
++        key = key.repeat_interleave(value.shape[2] // key.shape[2], dim = 2)
+     q, k, v, b, d = (x.transpose(1, 2) for x in (query, key, value, beta, g))
+     if use_qk_l2norm_in_kernel:
+         q = q * torch.rsqrt((q * q).sum(-1, keepdim = True) + 1e-6)
