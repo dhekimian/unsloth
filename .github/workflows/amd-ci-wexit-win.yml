@@ -118,7 +118,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           $repo = "$env:AMD_CI_WORK\repo"
-          git clone -q --filter=blob:none "$env:UPSTREAM" $repo
+          git -c core.autocrlf=false clone -q --filter=blob:none "$env:UPSTREAM" $repo
+          git -C $repo config core.autocrlf false
           git -C $repo worktree add -q --detach "$env:AMD_CI_WORK\states\base" "$env:BASE_SHA"
           if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: no tree"; exit 1 }
           git -C $repo worktree add -q --detach "$env:AMD_CI_WORK\states\head" "$env:BASE_SHA"
