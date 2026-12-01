@@ -19,7 +19,7 @@ permissions:
 env:
   UPSTREAM: "https://github.com/unslothai/unsloth"
   BASE_SHA: "555d40e1a641d103faa096182f70869467392573"
-  ITEMS: "smoke"
+  ITEMS: "full"
 
 jobs:
 
@@ -131,6 +131,22 @@ jobs:
             > "$AMD_CI_WORK/out/moss/moss.log" 2>&1
           echo "moss rc=$?"
           "$AMD_CI_PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print({k: d.get(k) for k in ('step_ms','share_replay','share_ingraph_plus_replayed_modulate','ingraph','error')})" "$AMD_CI_WORK/out/moss/moss.json"
+          exit 0
+
+      - name: "r15-neon9#2: sd.cpp Vulkan FA backport A/B (Z-Image-Turbo)"
+        timeout-minutes: 120
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/sdvk"
+          ARGS=""
+          [ "$ITEMS" = "smoke" ] && ARGS="--size 512 --steps 2 --order AB"
+          timeout 6600 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/r15/sdvk_probe.py" --os linux \
+            --work "$AMD_CI_WORK/sdvk" --out "$AMD_CI_WORK/out/sdvk/sdvk.json" \
+            --patch "$GITHUB_WORKSPACE/amd_ci/patches/0075-ggml-vulkan-fa-cm1-rdna-flip.patch" $ARGS \
+            > "$AMD_CI_WORK/out/sdvk/sdvk.log" 2>&1
+          echo "sdvk rc=$?"
+          tail -20 "$AMD_CI_WORK/out/sdvk/sdvk.log"
+          find "$AMD_CI_WORK/sdvk" -maxdepth 3 -name "*.png" -exec cp {} "$AMD_CI_WORK/out/sdvk/" \; 2>/dev/null
           exit 0
 
       - name: Stop anything this job started
