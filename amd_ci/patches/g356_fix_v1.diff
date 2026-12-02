@@ -1,0 +1,81 @@
+diff --git a/unsloth/kernels/moe/grouped_gemm/interface.py b/unsloth/kernels/moe/grouped_gemm/interface.py
+index fb0cd9cf22..d9f527803d 100644
+--- a/unsloth/kernels/moe/grouped_gemm/interface.py
++++ b/unsloth/kernels/moe/grouped_gemm/interface.py
+@@ -216,6 +216,36 @@ def supports_tma():
+     return _SUPPORTS_TMA
+ 
+ 
++def _rocm_pipeline_stages(num_stages, loop_len, block):
++    """num_stages for a main loop of cdiv(loop_len, block) iterations (forward: K, dX: N). On ROCm a pipeline deeper
++    than its loop reads past the operands (gfx1151: illegal memory access tuning hidden 512), so it is capped at the
++    trip count. Stages do not change the accumulation order. NVIDIA: unchanged."""
++    if not is_rocm_torch(torch):
++        return num_stages
++    return max(1, min(int(num_stages), triton.cdiv(loop_len, block)))
++
++
++def _rocm_cap_pipeline_configs(configs, loop_len, block_key):
++    """Autotune configs with num_stages capped by _rocm_pipeline_stages, duplicates dropped. NVIDIA: unchanged."""
++    if not is_rocm_torch(torch):
++        return configs
++    out, seen = [], set()
++    for config in configs:
++        stages = _rocm_pipeline_stages(config.num_stages, loop_len, config.kwargs[block_key])
++        if stages != config.num_stages:
++            config = triton.Config(
++                dict(config.kwargs),
++                num_warps = config.num_warps,
++                num_stages = stages,
++                num_ctas = config.num_ctas,
++            )
++        key = (tuple(sorted(config.kwargs.items())), config.num_warps, config.num_stages)
++        if key not in seen:
++            seen.add(key)
++            out.append(config)
++    return out
++
++
+ def _is_tracing(*tensors):
+     """True if tensors are fake tensors used during torch.compile tracing (Triton cannot run). Not torch.compiler.is_compiling(): that is True during both tracing AND execution, and only tracing must skip the kernels."""
+     for t in tensors:
+@@ -379,6 +409,7 @@ def _grouped_gemm_forward_impl(
+         BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages = _fit_tiles_to_operand_device(
+             "fwd", X, W.dtype, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages
+         )
++        num_stages = _rocm_pipeline_stages(num_stages, K, BLOCK_SIZE_K)
+ 
+     if debug:
+         print(
+@@ -528,6 +559,7 @@ def _grouped_gemm_dX_impl(
+         BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages = _fit_tiles_to_operand_device(
+             "dX", dY, W.dtype, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages
+         )
++        num_stages = _rocm_pipeline_stages(num_stages, N, BLOCK_SIZE_N)
+ 
+     if debug:
+         print(
+diff --git a/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py b/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py
+index 3ff335338d..ac049b2e25 100644
+--- a/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py
++++ b/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py
+@@ -370,6 +370,9 @@ def prune_kernel_configs_fwd(configs: list[triton.Config], args, **kwargs):
+ 
+         pruned_configs.append(config)
+ 
++    from ..interface import _rocm_cap_pipeline_configs
++
++    pruned_configs = _rocm_cap_pipeline_configs(pruned_configs, kwargs["K"], "BLOCK_SIZE_K")
+     logger.debug(f"Pruned configs: {len(pruned_configs)}")
+     return pruned_configs
+ 
+@@ -390,6 +393,9 @@ def prune_dX_configs(configs: List[triton.Config], args, **kwargs):
+             continue
+         pruned_configs.append(config)
+ 
++    from ..interface import _rocm_cap_pipeline_configs
++
++    pruned_configs = _rocm_cap_pipeline_configs(pruned_configs, kwargs["N"], "BLOCK_SIZE_N")
+     logger.debug(f"Pruned configs: {len(pruned_configs)}")
+     return pruned_configs
+ 
