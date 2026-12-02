@@ -8,7 +8,7 @@ name: "AMD CI (Windows gfx1151): unsloth#20518 scaled-expert MoE on Vulkan"
 #   base_src = upstream b12858 + shipped pins (71bd331ded) built like head (toolchain A/A),
 #   ref_b12776 = b12776-mix-ef2df21 (last good Vulkan prebuilt; the previous CONFIRMED run's reference).
 # head / base_src are built on GitHub-hosted windows-2022 with the release recipe (unsloth-prebuilt-vulkan.yml:
-# MSVC + Ninja, LunarG SDK 1.4.357.0, same GGML flags); deviations identical in both: LLAMA_BUILD_SERVER=OFF,
+# MSVC + Ninja, LunarG SDK 1.4.357.0, same GGML flags); deviations identical in both:
 # no BoringSSL, test-backend-ops added.
 #
 # The linux-control job differs from the Windows one only in the OS label: if it starts and the Windows job
@@ -84,7 +84,7 @@ jobs:
           cmake -S $S -B "$S\build" -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF `
             -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF -DGGML_RPC=ON -DGGML_VULKAN=ON `
-            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=OFF `
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON `
             -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build "$S\build" --config Release -j 4
