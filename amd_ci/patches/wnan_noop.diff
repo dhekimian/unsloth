@@ -1,0 +1,10 @@
+diff --git a/studio/backend/utils/rocm_pal_env.py b/studio/backend/utils/rocm_pal_env.py
+index 01a26a43b3..570ee3acef 100644
+--- a/studio/backend/utils/rocm_pal_env.py
++++ b/studio/backend/utils/rocm_pal_env.py
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: AGPL-3.0-only
++# (diagnostic no-op for the Windows ROCm Qwen-Image-2.1 NaN probe)
+ # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+ 
+ """Windows ROCm (PAL) runtime defaults that must be in the environment before HIP initialises.
