@@ -1,0 +1,189 @@
+diff --git a/tests/test_gguf_grouped_rocm_scalar_sched.py b/tests/test_gguf_grouped_rocm_scalar_sched.py
+new file mode 100644
+index 000000000..c31fbdd8e
+--- /dev/null
++++ b/tests/test_gguf_grouped_rocm_scalar_sched.py
+@@ -0,0 +1,113 @@
++# Unsloth Zoo - Utilities for Unsloth
++# Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU Affero General Public License as published
++# by the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU Affero General Public License for more details.
++#
++# You should have received a copy of the GNU Affero General Public License
++# along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++"""ROCm: the grouped GGUF tile kernel finds each program's expert with scalar COUNTS loads (SCALAR_SCHED) instead of
++the masked vector load + tl.cumsum / tl.sum. NVIDIA launches exactly as before (the flag is not passed); on NVIDIA
++both forms must give bitwise the same output on edge routings, and match an fp64 oracle."""
++
++import pytest
++import torch
++
++from unsloth_zoo.gguf_kernels import GGMLType as T, GGML_TYPE_NAMES, dequantize_reference, gguf_grouped_mm
++from unsloth_zoo.gguf_kernels import ops as gguf_ops
++from unsloth_zoo.gguf_kernels.testing import random_packed
++
++cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
++ROUTINGS = {
++    "edges": [0, 1, 15, 16, 17, 33, 0, 64, 65, 2, 0, 31, 129, 1, 0, 3],
++    "all_last": [0] * 15 + [96],
++    "all_first": [200] + [0] * 15,
++    "uniform_big": [80] * 16,
++}
++
++
++def test_scalar_sched_compiles_for_gfx1151():
++    try:
++        import triton
++        import triton.language as tl
++        from triton.backends.compiler import GPUTarget
++        from triton.compiler import ASTSource
++    except Exception as e:  # pragma: no cover
++        pytest.skip(reason = f"no offline compile API: {e}")
++    from unsloth_zoo.gguf_kernels import triton_kernels as tk
++    from unsloth_zoo.gguf_kernels.formats import GGML_BLOCK
++    qk, bs = GGML_BLOCK[T.Q4_K]
++    sig = {"X": "*bf16", "P": "*u8", "OUT": "*bf16", "BIAS": "*bf16", "COUNTS": "*i32", "SCHED": "*i32", "tab": "*i8",
++           "M": "i32", "N": "i32", "K": "i32", "E": "i32", "R": "i32", "row_bytes": "i32", "stride_xm": "i32",
++           "stride_om": "i32"}
++    const = {"TYPE": int(T.Q4_K), "QK": qk, "BS": bs, "TRANS_B": True, "GROUPED": True, "E_POW2": 16,
++             "HAS_BIAS": False, "HOST_SCHED": False, "BLOCK_M": 64, "BLOCK_N": 32, "BLOCK_K": 256, "SPLIT": False,
++             "SCALAR_SCHED": True}
++    for name in const:
++        sig[name] = "constexpr"
++    try:
++        kernel = triton.compile(ASTSource(tk.mm_kernel, sig, const), target = GPUTarget("hip", "gfx1151", 32),
++                                options = {"num_warps": 8, "num_stages": 2})
++    except Exception as e:
++        if "hip" in str(e).lower() or "backend" in str(e).lower() or "amd" in str(e).lower():  # pragma: no cover
++            pytest.skip(reason = f"no AMD backend: {e}")
++        raise
++    ttgir = kernel.asm["ttgir"]
++    assert "tt.scan" not in ttgir and "tt.reduce" not in ttgir
++
++
++@cuda
++@pytest.mark.parametrize("routing", sorted(ROUTINGS))
++@pytest.mark.parametrize("transpose_b", [True, False], ids = ["fwd", "dx"])
++@pytest.mark.parametrize("ggml_type", [T.Q4_K, T.Q8_0], ids = lambda t: GGML_TYPE_NAMES[t])
++def test_rocm_launch_uses_scalar_sched(ggml_type, transpose_b, routing, monkeypatch):
++    if gguf_ops._fma_dot(torch.device("cuda")):
++        pytest.skip("pre-sm80 grouped calls take the chunked fallback outside graph capture")
++    E, N, K = 16, 256, 512
++    packed = random_packed(ggml_type, E * N, K, seed = 5, special = False).reshape(E, N, -1).cuda()
++    w = dequantize_reference(packed.cpu(), ggml_type, (E, N, K)).double().cuda()
++    counts = torch.tensor(ROUTINGS[routing], dtype = torch.int32, device = "cuda")
++    M = int(counts.sum())
++    x = (torch.randn(M, K if transpose_b else N, device = "cuda") * 0.1).bfloat16()
++    seen = []
++    real_tk = gguf_ops._tk
++
++    class Recorder:
++        def __getitem__(self, grid):
++            def launch(*args, **kwargs):
++                seen.append(kwargs.get("SCALAR_SCHED"))
++                return real_tk.mm_kernel[grid](*args, **kwargs)
++            return launch
++
++    class TK:
++        mm_kernel = Recorder()
++
++        def __getattr__(self, name):
++            return getattr(real_tk, name)
++
++    monkeypatch.setattr(gguf_ops, "_tk", TK())
++    real_rocm = gguf_ops.is_rocm_torch()
++    if not real_rocm:
++        monkeypatch.setattr(gguf_ops, "is_rocm_torch", lambda *a: False)
++        vector = gguf_grouped_mm(x, packed, ggml_type, (E, N, K), counts, transpose_b = transpose_b)
++    monkeypatch.setattr(gguf_ops, "is_rocm_torch", lambda *a: True)
++    scalar = gguf_grouped_mm(x, packed, ggml_type, (E, N, K), counts, transpose_b = transpose_b)
++    torch.cuda.synchronize()
++    if not real_rocm:
++        assert seen == [None, True]
++        assert torch.equal(vector, scalar)
++    else:
++        assert seen == [True]
++    rows = torch.repeat_interleave(torch.arange(E, device = "cuda"), counts.long())
++    b = w[rows].transpose(1, 2) if transpose_b else w[rows]
++    ref = torch.bmm(x.double().unsqueeze(1), b).squeeze(1)
++    assert torch.isfinite(scalar).all()
++    assert float((scalar.double() - ref).norm() / ref.norm()) < 1e-2
+diff --git a/unsloth_zoo/gguf_kernels/ops.py b/unsloth_zoo/gguf_kernels/ops.py
+index 35da42679..f73ad0d9e 100644
+--- a/unsloth_zoo/gguf_kernels/ops.py
++++ b/unsloth_zoo/gguf_kernels/ops.py
+@@ -387,6 +387,9 @@ def _mm_launch_tile(x2, packed, ggml_type, out, bias, counts, M, N, K, E, R, tra
+     tiles_m = (-(-M // BLOCK_M) + min(E, M)) if grouped else -(-M // BLOCK_M)
+     grid = (tiles_m, -(-N // BLOCK_N))
+     host_sched = grouped and _OLD_TRITON
++    # ROCm (gfx1151, Triton 3.6) miscompiles the masked vector COUNTS load + scan into wrong expert row ranges:
++    # scalar loads there. Only passed on ROCm, so NVIDIA compiles the same kernel as before.
++    scalar = {"SCALAR_SCHED": True} if grouped and not host_sched and is_rocm_torch() else {}
+     sched = None
+     if host_sched:
+         sched = torch.stack((torch.cumsum((counts + BLOCK_M - 1) // BLOCK_M, 0), torch.cumsum(counts, 0))).to(torch.int32)
+@@ -397,7 +400,7 @@ def _mm_launch_tile(x2, packed, ggml_type, out, bias, counts, M, N, K, E, R, tra
+         TYPE = ggml_type, QK = qk, BS = bs, TRANS_B = trans_b, GROUPED = grouped,
+         E_POW2 = 1 << max(E - 1, 0).bit_length(), HAS_BIAS = bias is not None, HOST_SCHED = host_sched,
+         BLOCK_M = BLOCK_M, BLOCK_N = BLOCK_N, BLOCK_K = BLOCK_K, SPLIT = ggml_type in _SPLIT_MM,
+-        num_warps = warps, num_stages = stages, enable_fp_fusion = True,
++        num_warps = warps, num_stages = stages, enable_fp_fusion = True, **scalar,
+     )
+     return out
+ 
+diff --git a/unsloth_zoo/gguf_kernels/triton_kernels.py b/unsloth_zoo/gguf_kernels/triton_kernels.py
+index d089b11f2..8f4405401 100644
+--- a/unsloth_zoo/gguf_kernels/triton_kernels.py
++++ b/unsloth_zoo/gguf_kernels/triton_kernels.py
+@@ -410,15 +410,40 @@ def mm_kernel(
+     BLOCK_N: tl.constexpr,  # output columns per program
+     BLOCK_K: tl.constexpr,  # reduction elements per loop step
+     SPLIT: tl.constexpr,  # decode in 8-value groups (group fields load once per 8 values), else one group per block
++    SCALAR_SCHED: tl.constexpr = False,  # GROUPED, ROCm: find the expert with scalar COUNTS loads, no vector scan
+ ):
+     """Packed weight ``W[e]`` is (R, C) with C values per packed row (R rows per expert).
+     TRANS_B: out (M, N = R) = x (M, K = C) @ W[e]^T.  Else: out (M, N = C) = x (M, K = R) @ W[e].
+     GROUPED: rows of x sorted by expert, ``COUNTS[e]`` rows each. HOST_SCHED: the tile / row prefix sums come
+-    precomputed in ``SCHED`` (2, E) instead of a tl.cumsum (Triton < 3.3 scans a replicated layout wrongly). The packed-row axis of a tile is
++    precomputed in ``SCHED`` (2, E) instead of a tl.cumsum (Triton < 3.3 scans a replicated layout wrongly).
++    SCALAR_SCHED: one scalar COUNTS load per expert instead of the masked vector load + tl.cumsum / tl.sum, which
++    gfx1151 (Triton 3.6) miscompiles into wrong row ranges. The packed-row axis of a tile is
+     BLOCK_N (TRANS_B) or BLOCK_K wide; the value axis is the other one, a whole number of blocks."""
+     pid_m = tl.program_id(0)
+     pid_n = tl.program_id(1)
+-    if GROUPED:
++    if GROUPED and SCALAR_SCHED:
++        zero = tl.full((), 0, tl.int32)
++        e = zero + E
++        row_start = zero
++        row_end = zero
++        tile_start = zero
++        tiles_before = zero
++        rows_before = zero
++        for i in range(0, E):
++            c = tl.load(COUNTS + i)
++            t = (c + BLOCK_M - 1) // BLOCK_M
++            hit = (pid_m >= tiles_before) & (pid_m < tiles_before + t)
++            e = tl.where(hit, i, e)
++            row_start = tl.where(hit, rows_before, row_start)
++            row_end = tl.where(hit, rows_before + c, row_end)
++            tile_start = tl.where(hit, tiles_before, tile_start)
++            tiles_before += t
++            rows_before += c
++        if e >= E:
++            return
++        m0 = row_start + (pid_m - tile_start) * BLOCK_M
++        row0 = e.to(tl.int64) * R
++    elif GROUPED:
+         e_offs = tl.arange(0, E_POW2)
+         counts = tl.load(COUNTS + e_offs, mask = e_offs < E, other = 0)
+         tiles = (counts + BLOCK_M - 1) // BLOCK_M
