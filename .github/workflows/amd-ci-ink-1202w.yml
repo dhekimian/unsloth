@@ -1,0 +1,221 @@
+name: "AMD CI (Windows gfx1151): unsloth#20518 scaled-expert MoE on Vulkan"
+
+# Scaffolded by amd_ci/scaffold.py --windows, extended for unsloth#20518 (Windows half of the Linux branch
+# amd-ci-ink-1202). Shell traps: `shell: powershell` only (no pwsh, no bash), no docker, RUNNER_OS may read empty.
+#
+# Arms (one Windows job, one box, every state back to back):
+#   base = b12858-mix-86f7dbf windows-x64-vulkan release, head = upstream b12927 + 47-pin set (99294e2116),
+#   base_src = upstream b12858 + shipped pins (71bd331ded) built like head (toolchain A/A),
+#   ref_b12776 = b12776-mix-ef2df21 (last good Vulkan prebuilt; the previous CONFIRMED run's reference).
+# head / base_src are built on GitHub-hosted windows-2022 with the release recipe (unsloth-prebuilt-vulkan.yml:
+# MSVC + Ninja, LunarG SDK 1.4.357.0, same GGML flags); deviations identical in both: LLAMA_BUILD_SERVER=OFF,
+# no BoringSSL, test-backend-ops added.
+#
+# The linux-control job differs from the Windows one only in the OS label: if it starts and the Windows job
+# does not, the selector is wrong; if both stall, the pool is busy.
+
+on:
+  push:
+    branches: [amd-ci-ink-1202w]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PR: "0"
+
+jobs:
+
+  linux-control:
+    name: "linux control (selector diagnosis)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 10
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - name: Report which machine answered
+        run: |
+          set +e
+          echo "control leg: the same selector with Linux in place of Windows; machine: $(uname -n)"
+
+  build-vk-win:
+    name: "Windows Vulkan build ${{ matrix.arm }} (hosted MSVC, release recipe)"
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: head, tag: b12927, diff: pinset_b12927_99294e2116.diff }
+          - { arm: base_src, tag: b12858, diff: pinset_b12858_71bd331ded.diff }
+    defaults:
+      run:
+        shell: powershell
+    env:
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Upstream tag + pin-set diff
+        run: |
+          $ErrorActionPreference = "Continue"
+          git -c advice.detachedHead=false clone -q --depth 1 --branch "${{ matrix.tag }}" https://github.com/ggml-org/llama.cpp "$env:RUNNER_TEMP\src"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C "$env:RUNNER_TEMP\src" apply --whitespace=nowarn "$env:GITHUB_WORKSPACE\amd_ci\patches\${{ matrix.diff }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C "$env:RUNNER_TEMP\src" status --short | Measure-Object -Line
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
+      - name: Install Vulkan SDK
+        run: |
+          $ErrorActionPreference = "Continue"
+          curl.exe -fL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+      - name: Configure + build (release GGML flags)
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:CMAKE_PREFIX_PATH = $env:VULKAN_SDK
+          $S = "$env:RUNNER_TEMP\src"
+          cmake -S $S -B "$S\build" -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF `
+            -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF -DGGML_RPC=ON -DGGML_VULKAN=ON `
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=OFF `
+            -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$S\build" --config Release -j 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S $S -B "$S\build" -DLLAMA_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$S\build" --config Release -j 4 --target test-backend-ops
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem "$S\build\bin" | Select-Object Name, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          foreach ($f in @("llama-bench.exe", "llama-completion.exe", "test-backend-ops.exe", "ggml-vulkan.dll")) {
+            if (-not (Test-Path -LiteralPath "$S\build\bin\$f")) { Write-Host "FATAL: missing $f"; exit 1 }
+          }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\dist" | Out-Null
+          Compress-Archive -Path "$S\build\bin\*" -DestinationPath "$env:RUNNER_TEMP\dist\vk-win-${{ matrix.arm }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vk-win-${{ matrix.arm }}
+          path: ${{ runner.temp }}/dist/vk-win-${{ matrix.arm }}.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    name: "unsloth#20518 Vulkan on Windows gfx1151 (exclusive)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    needs: build-vk-win
+    timeout-minutes: 180
+    # The Windows GPU group (as the previous CONFIRMED Inkling Vulkan run, 46839520622): one measurement at a time.
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "ink1202-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            Write-Host "Not skipping: a run that cannot start is a failure, not nothing to see."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          Write-Host "machine=$env:COMPUTERNAME"
+          Get-PSDrive C | Format-Table -AutoSize | Out-String | Write-Host
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vk-win-*
+          path: ${{ runner.temp }}/art
+
+      - name: Stop orphans, unpack source builds, resolve states
+        run: |
+          $ErrorActionPreference = "Continue"
+          # One job runs per runner, so every process under this runner's temp dir is an orphan of a
+          # cancelled earlier run: stop and list them. An empty root never matches.
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | ForEach-Object { Write-Host "stopping orphan $($_.Id) $($_.Path) started $($_.StartTime)" }
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+          foreach ($a in @("head", "base_src")) {
+            $z = "$env:RUNNER_TEMP\art\vk-win-$a\vk-win-$a.zip"
+            $d = "$env:AMD_CI_WORK\src\vk\$a"
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            if (Test-Path -LiteralPath $z) {
+              Expand-Archive -LiteralPath $z -DestinationPath $d -Force
+              Write-Host "$a : $((Get-ChildItem $d).Count) files"
+            } else {
+              Write-Host "$a : no artifact"
+            }
+          }
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\ink1202_states.py" --os windows --backend vulkan `
+            --src-dir "$env:AMD_CI_WORK\src\vk" --root "$env:AMD_CI_WORK" --out "$env:AMD_CI_WORK\out\states.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Differential
+        timeout-minutes: 160
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\differential.py" `
+            --states "$env:AMD_CI_WORK\out\states.json" `
+            --probe "$env:GITHUB_WORKSPACE/amd_ci/probes/ink1202_probe.py" `
+            --criteria "$env:GITHUB_WORKSPACE/amd_ci/criteria/ink1202_vulkan.py" `
+            --out-dir "$env:AMD_CI_WORK\out\windows" `
+            --python "$env:AMD_CI_PY" `
+            -- --cache "$env:AMD_CI_WORK\cache" --reps 3
+          Get-Content "$env:AMD_CI_WORK\out\windows\VERDICT.md" -Encoding UTF8 |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+          # A finding keeps the job green; a NON-result (VOID / INCONCLUSIVE) does not.
+          # This is the last command, so its exit status is the step's.
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\announce.py" `
+            "$env:AMD_CI_WORK\out\windows"
+
+      - name: Free the cache (keep only out/)
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          foreach ($d in @("$env:AMD_CI_WORK\cache", "$env:AMD_CI_WORK\src", "$env:AMD_CI_WORK\states")) {
+            if ($env:AMD_CI_WORK -and $env:AMD_CI_WORK.Length -gt 3 -and (Test-Path -LiteralPath $d)) {
+              Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ink1202-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
