@@ -1,0 +1,123 @@
+name: "AMD CI: G387 GGUF-packed vs NF4 vs bf16 LoRA, Qwen3.8-27B, gfx1151"
+
+# Pure measurement (no PR, no base/head): runs g387/driver.py (arms in their own processes) on one
+# Strix Halo box, holding the shared GPU group so no co-tenant moves the numbers. No tokens or secrets:
+# HF downloads are public repos, adapter upload is disabled (--upload-repo '').
+
+on:
+  push:
+    branches: [amd-ci-g387-gguf]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  gpu:
+    name: "G387 q27 GPU measurement (exclusive)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 330
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "g387-gpu"
+
+      - name: Host facts
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/artifacts"
+          {
+            echo "runner=${RUNNER_NAME:-?}"
+            uname -a
+            df -h "$RUNNER_TEMP" /tmp "$HOME"
+            free -g
+            nproc
+            grep -H . /sys/class/drm/card*/device/mem_info_vram_total /sys/class/drm/card*/device/mem_info_gtt_total
+            python3 --version
+            command -v uv
+          } > "$AMD_CI_WORK/out/host_facts.txt" 2>&1
+          cat "$AMD_CI_WORK/out/host_facts.txt"
+
+      - name: Environment and real gate
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
+          V="$AMD_CI_WORK/venv"
+          uv venv -q --seed --python python3 "$V"
+          PIP="uv pip install --python $V/bin/python --index-strategy unsafe-best-match"
+          $PIP --index-url https://repo.amd.com/rocm/whl/gfx1151/ --extra-index-url https://pypi.org/simple \
+            "torch==2.11.0+rocm7.13.0" "torchvision==0.26.0+rocm7.13.0" 2>&1 | tail -5
+          $PIP --extra-index-url https://pypi.org/simple transformers==5.24.1 trl==1.18.2 peft==0.22.0 accelerate \
+            bitsandbytes "datasets>=4.7.0,<5.0.0" sentencepiece protobuf hf_xet einops msgspec regex "torchao>=0.16.0" \
+            cut_cross_entropy tyro psutil rich pydantic pyyaml json5 nest-asyncio structlog "typer<0.29" packaging \
+            safetensors "huggingface_hub>=1.0" tokenizers pillow numpy gguf 2>&1 | tail -5
+          # Keep the ROCm torch the stack might have replaced.
+          $PIP --index-url https://repo.amd.com/rocm/whl/gfx1151/ --extra-index-url https://pypi.org/simple \
+            "torch==2.11.0+rocm7.13.0" "torchvision==0.26.0+rocm7.13.0" 2>&1 | tail -3
+          echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 --out "$AMD_CI_WORK/out/host.json"
+          "$V/bin/python" -m pip list 2>/dev/null > "$AMD_CI_WORK/out/pip_list.txt" || true
+          "$V/bin/python" -c "import torch; p=torch.cuda.get_device_properties(0); print('torch', torch.__version__, 'hip', torch.version.hip, p.name, getattr(p,'gcnArchName',None), p.total_memory/2**30, 'GiB')" \
+            | tee "$AMD_CI_WORK/out/torch_info.txt"
+
+      - name: bitsandbytes NF4 smoke
+        timeout-minutes: 10
+        run: |
+          set +e
+          "$AMD_CI_PY" - > "$AMD_CI_WORK/out/bnb_smoke.txt" 2>&1 <<'PY'
+          import traceback
+          try:
+              import torch, bitsandbytes as bnb
+              import bitsandbytes.functional as F
+              print("bnb", bnb.__version__)
+              w = torch.randn(256, 256, device = "cuda", dtype = torch.bfloat16)
+              q, st = F.quantize_4bit(w, quant_type = "nf4")
+              d = F.dequantize_4bit(q, st)
+              print("nf4 roundtrip max abs err", float((d - w).abs().max()))
+              x = torch.randn(4, 256, device = "cuda", dtype = torch.bfloat16)
+              y = bnb.matmul_4bit(x, q.t(), quant_state = st)
+              print("matmul_4bit ok", tuple(y.shape), float((y - x @ w.t()).abs().max()))
+          except Exception:
+              traceback.print_exc()
+          PY
+          cat "$AMD_CI_WORK/out/bnb_smoke.txt"
+
+      - name: Driver (gguf, nf4, bf16)
+        timeout-minutes: 250
+        run: |
+          set +e
+          unset HF_TOKEN HUGGING_FACE_HUB_TOKEN
+          W="$AMD_CI_WORK/run"
+          mkdir -p "$W" "$AMD_CI_WORK/hf" "$AMD_CI_WORK/home"
+          export HF_HOME="$AMD_CI_WORK/hf" HF_HUB_DISABLE_IMPLICIT_TOKEN=1
+          export UNSLOTH_COMPILE_LOCATION="$AMD_CI_WORK/ucc" TRITON_CACHE_DIR="$AMD_CI_WORK/triton"
+          export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
+          cd "$W"
+          "$AMD_CI_PY" "$GITHUB_WORKSPACE/g387/memsample.py" "$AMD_CI_WORK/out/artifacts/memsample.csv" &
+          SP=$!
+          "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/g387/driver.py" --model q27 --arms gguf:UD-Q4_K_XL,nf4,bf16 \
+            --steps 20 --tag _gfx1151 --upload-repo '' 2>&1 | while IFS= read -r l; do echo "$(date +%s) $l"; done \
+            | tee "$AMD_CI_WORK/out/artifacts/driver.log"
+          rc=${PIPESTATUS[0]}
+          kill "$SP"
+          echo "driver rc=$rc"
+          cp -r "$W/artifacts/." "$AMD_CI_WORK/out/artifacts/"
+          df -h "$RUNNER_TEMP" >> "$AMD_CI_WORK/out/artifacts/driver.log"
+          exit "$rc"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g387-gfx1151
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
