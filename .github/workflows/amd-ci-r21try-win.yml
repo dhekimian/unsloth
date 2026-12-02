@@ -73,9 +73,9 @@ jobs:
     # GPUs, so serialising all of them costs throughput for nothing; the labels
     # cannot pin one machine, so there is no finer group to ask for. `lint_workflow.py`
     # raises W101 if a step here touches GPU memory without a group.
-    # concurrency:
-    #   group: amd-ci-strix-halo-windows-gpu
-    #   cancel-in-progress: false
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
     defaults:
       run:
         shell: powershell
@@ -143,6 +143,29 @@ jobs:
           $py = "$env:AMD_CI_WORK\venv\Scripts\python.exe"
           & $py -m pip install -q --upgrade pip
           & $py -m pip install -q pytest pytest-asyncio pytest-timeout
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # --windows-rocm-torch: ROCm torch from AMD's multi-arch index, then the gate WITH torch.
+          # The gate exits 1 when HIP / gfx1151 is absent: a box without ROCm torch fails, never skips.
+          & $py -m pip install -q --index-url https://repo.amd.com/rocm/whl-multi-arch/ "torch[device-gfx1151]==2.11.0+rocm7.14.0" "torchvision[device-gfx1151]==0.26.0+rocm7.14.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Studio's backend libraries into the ROCm venv (install.ps1 gave this box a CPU torch): the head tree's
+          # requirements, then the library versions the Linux Studio venv resolves on main.
+          $states = Get-Content "$env:AMD_CI_WORK\out\states.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $req = Join-Path $states.paths.head "studio\backend\requirements"
+          & $py -m pip install -q -r (Join-Path $req "studio.txt") -r (Join-Path $req "diffusers-pin.txt") transformers accelerate numpy pillow huggingface_hub scikit-image psutil
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m pip install -q --no-deps "torchao==0.17.0" "unsloth_zoo" lpips
+          & $py -m pip install -q --no-deps "transformers==5.5.4" "diffusers==0.42.1" "peft==0.18.1" "accelerate==1.15.0" "huggingface_hub==1.33.0" "tokenizers==0.22.2" "safetensors==0.8.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Studio's setup.ps1 pairs ROCm torch 2.11 / 2.12 with triton-windows>=3.8,<3.9 (Get-TritonWindowsRocmSpec);
+          # without it the INT8 kernel's Triton path cannot run and every verdict fails.
+          & $py -m pip install -q "triton-windows>=3.8,<3.9"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -c "import triton, triton.language; print('triton', triton.__version__)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -c "import torch, diffusers, transformers; print('torch', torch.__version__, 'hip', torch.version.hip, 'avail', torch.cuda.is_available(), 'diffusers', diffusers.__version__, 'transformers', transformers.__version__)"
+          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require rocm gpu --expect-arch gfx1151 `
+            --min-gpus 1 --out "$env:AMD_CI_WORK\out\host_torch.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
           # If the change needs a ROCm torch, install it here and then re-gate with
