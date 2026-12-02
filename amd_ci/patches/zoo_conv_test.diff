@@ -1,0 +1,32 @@
+diff --git a/tests/test_vendor_fla_conv_frozen_filter.py b/tests/test_vendor_fla_conv_frozen_filter.py
+index be60f3e2d..90bc75bb6 100644
+--- a/tests/test_vendor_fla_conv_frozen_filter.py
++++ b/tests/test_vendor_fla_conv_frozen_filter.py
+@@ -53,6 +53,7 @@ _KERNEL_SUBPROCESS = textwrap.dedent(
+     import os
+     os.environ["UNSLOTH_IS_PRESENT"] = "1"
+     os.environ["UNSLOTH_VENDORED_FLA_NO_AUTORUN"] = "1"
++    import gc
+     import torch
+     from unsloth_zoo.temporary_patches.fla_vendor import patch_vendor_fla
+     patch_vendor_fla()
+@@ -71,6 +72,7 @@ _KERNEL_SUBPROCESS = textwrap.dedent(
+         torch.manual_seed(1)
+         dy = torch.randn_like(y)
+         before = ops.FROZEN_FILTER_BWD_CALLS
++        gc.collect()
+         torch.cuda.synchronize(); torch.cuda.reset_peak_memory_stats()
+         base = torch.cuda.memory_allocated()
+         y.backward(dy)
+@@ -96,6 +98,11 @@ _KERNEL_SUBPROCESS = textwrap.dedent(
+                 run(x, w, b, h0, act, cu, frozen=True)
+                 y1, g1, dw1, e1, p1 = run(x, w, b, h0, act, cu, frozen=False)
+                 y0, g0, dw0, e0, p0 = run(x, w, b, h0, act, cu, frozen=True)
++                # One measured peak can carry ~1 MB of allocator state from the previous call (seen on gfx1151, on
++                # either variant): compare the smallest of three peaks per variant.
++                for _ in range(2):
++                    p1 = min(p1, run(x, w, b, h0, act, cu, frozen=False)[4])
++                    p0 = min(p0, run(x, w, b, h0, act, cu, frozen=True)[4])
+                 assert torch.equal(y0, y1)
+                 assert dw1 is not None and dw0 is None, (act, has_bias, mode)
+                 assert (e1, e0) == (0, 1), (e1, e0)
