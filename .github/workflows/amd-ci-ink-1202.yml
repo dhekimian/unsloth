@@ -1,0 +1,330 @@
+name: "AMD CI (Linux gfx1151): unsloth#20518 scaled-expert MoE, Vulkan + ROCm"
+
+# Scaffolded by amd_ci/scaffold.py (Linux template), extended for unsloth#20518 (see plans/ in the workspace).
+#
+# Arms (one GPU job, one host, every state probed back to back):
+#   Vulkan  base = b12858-mix-86f7dbf release, head = upstream b12927 + 47-pin set (99294e2116),
+#           base_src = upstream b12858 + shipped pins (71bd331ded) built like head (toolchain A/A),
+#           ref_b12776 = b12776-mix-ef2df21, prev_b12651 = b12651-mix-c7059d6 (older unsloth-rocm:studio image)
+#   ROCm    base = b12651-mix-c7059d6 (HIP gfx1151 bundle), head = pin set built with the host ROCm,
+#           b12858_rel = b12858-mix-86f7dbf, base_src = b12858-mix tree built like head
+# Source builds run in their own jobs; only the gpu job touches the GPU and it holds the shared group.
+# Vulkan source builds use the release recipe (unsloth-prebuilt-cpu.yml: GitHub-hosted ubuntu-22.04, LunarG
+# vulkan-sdk, same GGML flags); HIP source builds use the release's flags (unsloth-prebuilt-rocm.yml) with the
+# runner's ROCm instead of a TheRock nightly. Deviations, identical in base_src and head:
+# no BoringSSL, test-backend-ops added, no LLAMA_FATAL_WARNINGS.
+
+on:
+  push:
+    branches: [amd-ci-ink-1202]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PR: "0"
+  ROCM_GFX: "gfx1151"
+
+jobs:
+
+  build-vk-linux:
+    name: "Linux Vulkan build ${{ matrix.arm }} (hosted, release recipe)"
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: head, tag: b12927, diff: pinset_b12927_99294e2116.diff }
+          - { arm: base_src, tag: b12858, diff: pinset_b12858_71bd331ded.diff }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Upstream tag + pin-set diff
+        run: |
+          set -eux
+          git -c advice.detachedHead=false clone -q --depth 1 --branch "${{ matrix.tag }}" https://github.com/ggml-org/llama.cpp "$RUNNER_TEMP/src"
+          git -C "$RUNNER_TEMP/src" apply --whitespace=nowarn "$GITHUB_WORKSPACE/amd_ci/patches/${{ matrix.diff }}"
+          git -C "$RUNNER_TEMP/src" status --short | wc -l
+      - name: Install Vulkan SDK + build dependencies (as the release)
+        run: |
+          set -eux
+          wget -q --tries=5 --waitretry=15 --retry-connrefused -O - https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo apt-key add -
+          sudo wget -q --tries=5 --waitretry=15 --retry-connrefused -O /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
+          sudo apt-get -o Acquire::Retries=5 update -y
+          sudo apt-get -o Acquire::Retries=5 install -y build-essential mesa-vulkan-drivers vulkan-sdk libssl-dev ninja-build
+      - name: Configure + build (release GGML flags)
+        run: |
+          set -eux
+          S="$RUNNER_TEMP/src"
+          cmake -S "$S" -B "$S/build" -G Ninja \
+            -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_RPC=ON -DGGML_VULKAN=ON \
+            -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF
+          cmake --build "$S/build" --config Release -j "$(nproc)"
+          cmake -S "$S" -B "$S/build" -DLLAMA_BUILD_TESTS=ON
+          cmake --build "$S/build" --config Release -j "$(nproc)" --target test-backend-ops
+          ls -la "$S/build/bin"
+          test -x "$S/build/bin/llama-bench" && test -x "$S/build/bin/llama-completion" && test -x "$S/build/bin/test-backend-ops"
+          ls "$S/build/bin/" | grep -q 'libggml-vulkan.so'
+          mkdir -p "$RUNNER_TEMP/dist"
+          tar -C "$S/build/bin" -czf "$RUNNER_TEMP/dist/vk-linux-${{ matrix.arm }}.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vk-linux-${{ matrix.arm }}
+          path: ${{ runner.temp }}/dist/vk-linux-${{ matrix.arm }}.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  build-hip-linux:
+    name: "Linux HIP gfx1151 build ${{ matrix.arm }} (strix-halo, GPU masked)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 120
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: head, tag: b12927, diff: pinset_b12927_99294e2116.diff }
+          - { arm: base_src, tag: b12858, diff: pinset_b12858_71bd331ded.diff }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "hip-build-${{ matrix.arm }}"
+
+      - name: Toolchain (host ROCm, cmake + ninja in a venv)
+        run: |
+          set -eu
+          V="$AMD_CI_WORK/venv"
+          python3 -m venv "$V"
+          "$V/bin/python" -m pip install -q --upgrade pip
+          "$V/bin/python" -m pip install -q "cmake>=3.28" ninja
+          if ! command -v hipconfig > /dev/null; then
+            echo "FATAL: no host ROCm (hipconfig) on $(uname -n)"
+            exit 1
+          fi
+          ROOT="$(hipconfig -R)"
+          CLANG="$ROOT/lib/llvm/bin/clang"
+          if [ ! -x "$CLANG" ]; then CLANG="$ROOT/llvm/bin/clang"; fi
+          if [ ! -x "$CLANG" ]; then CLANG="$(hipconfig -l)/clang"; fi
+          {
+            echo "ROCM_ROOT=$ROOT"
+            echo "HIP_PATH=$ROOT"
+            echo "ROCM_PATH=$ROOT"
+            echo "ROCM_CLANG=$CLANG"
+            echo "PATH=$V/bin:$ROOT/bin:$PATH"
+          } >> "$GITHUB_ENV"
+          echo "ROCm root $ROOT, version $(cat "$ROOT/.info/version" 2>/dev/null || hipconfig --version)"
+          "$CLANG" --version | head -2
+
+      - name: Upstream tag + pin-set diff
+        run: |
+          set -eu
+          S="$AMD_CI_WORK/src_${{ matrix.arm }}"
+          git -c advice.detachedHead=false clone -q --depth 1 --branch "${{ matrix.tag }}" https://github.com/ggml-org/llama.cpp "$S"
+          git -C "$S" apply --whitespace=nowarn "$GITHUB_WORKSPACE/amd_ci/patches/${{ matrix.diff }}"
+          git -C "$S" status --short | wc -l
+
+      - name: Configure + build (release ROCm flags, gfx1151)
+        timeout-minutes: 100
+        run: |
+          set +e
+          S="$AMD_CI_WORK/src_${{ matrix.arm }}"
+          cmake -S "$S" -B "$S/build" -G Ninja \
+            -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF \
+            -DCMAKE_C_COMPILER="$ROCM_CLANG" -DCMAKE_CXX_COMPILER="$ROCM_CLANG++" \
+            -DCMAKE_CXX_FLAGS="-I$ROCM_ROOT/include" \
+            -DCMAKE_BUILD_TYPE=Release -DGPU_TARGETS="$ROCM_GFX" -DBUILD_SHARED_LIBS=ON \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
+            -DGGML_HIP=ON -DGGML_OPENMP=OFF -DGGML_CUDA_FORCE_CUBLAS=OFF -DGGML_RPC=ON -DGGML_HIP_ROCWMMA_FATTN=OFF \
+            -DGGML_NATIVE=OFF -DGGML_STATIC=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON > "$AMD_CI_WORK/out/cmake.log" 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            tail -60 "$AMD_CI_WORK/out/cmake.log"
+            exit "$rc"
+          fi
+          start=$(date +%s)
+          cmake --build "$S/build" -j "$(nproc)" > "$AMD_CI_WORK/out/build.log" 2>&1
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            cmake -S "$S" -B "$S/build" -DLLAMA_BUILD_TESTS=ON >> "$AMD_CI_WORK/out/cmake.log" 2>&1
+            cmake --build "$S/build" -j "$(nproc)" --target test-backend-ops >> "$AMD_CI_WORK/out/build.log" 2>&1
+            rc=$?
+          fi
+          echo "build rc=$rc in $(( $(date +%s) - start )) s"
+          if [ "$rc" -ne 0 ]; then
+            grep -n -A12 -E "error:" "$AMD_CI_WORK/out/build.log" | head -120
+            tail -40 "$AMD_CI_WORK/out/build.log"
+            exit "$rc"
+          fi
+          ls -la "$S/build/bin"
+          B="$S/build/bin"
+          if [ ! -x "$B/llama-bench" ] || [ ! -x "$B/llama-completion" ] || [ ! -x "$B/test-backend-ops" ]; then
+            echo "FATAL: a needed binary is missing"
+            exit 1
+          fi
+          if ! ls "$B" | grep -q 'libggml-hip.so'; then
+            echo "FATAL: no libggml-hip.so"
+            exit 1
+          fi
+          hipconfig -R > "$B/ROCM_ROOT.txt"
+          tar -C "$B" -czf "$AMD_CI_WORK/out/hip-linux-${{ matrix.arm }}.tar.gz" .
+          ls -la "$AMD_CI_WORK/out/hip-linux-${{ matrix.arm }}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hip-linux-${{ matrix.arm }}
+          path: ${{ env.AMD_CI_WORK }}/out/hip-linux-${{ matrix.arm }}.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Free the work tree
+        if: always()
+        run: |
+          set +e
+          rm -rf "${AMD_CI_WORK:?}/src_${{ matrix.arm }}" "${AMD_CI_WORK:?}/venv"
+
+  gpu:
+    name: "unsloth#20518 Linux gfx1151 GPU measurement (exclusive)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    needs: [build-vk-linux, build-hip-linux]
+    # The Vulkan leg needs both Vulkan builds; a failed HIP build still lets it run (the ROCm states then
+    # record "missing" and that verdict is INCONCLUSIVE, never silently dropped).
+    if: ${{ !cancelled() && needs.build-vk-linux.result == 'success' }}
+    timeout-minutes: 240
+    # Shared constant, never renamed: serialises every GPU measurement across all branches.
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "ink1202-gpu"
+
+      - name: Host diagnostics
+        run: |
+          set +e
+          uname -a
+          nproc
+          free -g
+          df -h "$RUNNER_TEMP"
+          ls /usr/share/vulkan/icd.d/ 2>&1
+          ls -l /dev/kfd /dev/dri 2>&1
+          id
+          command -v hipconfig && hipconfig -R && cat "$(hipconfig -R)/.info/version" 2>/dev/null
+          python3 amd_ci/lib/gate.py --no-torch --require linux vulkan --out "$AMD_CI_WORK/out/host.json"
+          echo "gate rc=$?"
+
+      - name: Host gate (fails, never skips)
+        run: |
+          set +e
+          python3 amd_ci/lib/gate.py --no-torch --require linux vulkan --out "$AMD_CI_WORK/out/host.json"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "GATE FAILED: no Linux + AMD Vulkan ICD"
+            exit 1
+          fi
+          if ! command -v hipconfig > /dev/null; then
+            echo "note: no host ROCm; the ROCm source builds cannot load here (their states record it)"
+          fi
+          echo "gate ok"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-linux-*"
+          path: ${{ runner.temp }}/art
+
+      - name: Unpack source builds
+        run: |
+          set +e
+          ls -laR "$RUNNER_TEMP/art" | head -40
+          for k in vk hip; do
+            for a in head base_src; do
+              t="$RUNNER_TEMP/art/$k-linux-$a/$k-linux-$a.tar.gz"
+              d="$AMD_CI_WORK/src/$k/$a"
+              mkdir -p "$d"
+              if [ -f "$t" ]; then
+                tar -C "$d" -xzf "$t"
+                echo "$k/$a: $(ls "$d" | wc -l) files"
+              else
+                echo "$k/$a: no artifact"
+              fi
+            done
+          done
+          rm -rf "${RUNNER_TEMP:?}/art"
+
+      - name: Differential (Vulkan)
+        timeout-minutes: 150
+        run: |
+          set +e
+          python3 amd_ci/lib/ink1202_states.py --os linux --backend vulkan --src-dir "$AMD_CI_WORK/src/vk" \
+            --root "$AMD_CI_WORK" --out "$AMD_CI_WORK/out/states_vulkan.json"
+          python3 amd_ci/lib/differential.py \
+            --states "$AMD_CI_WORK/out/states_vulkan.json" \
+            --probe amd_ci/probes/ink1202_probe.py \
+            --criteria amd_ci/criteria/ink1202_vulkan.py \
+            --out-dir "$AMD_CI_WORK/out/vulkan" \
+            --python python3 \
+            -- --cache "$AMD_CI_WORK/cache" --reps 3
+          cat "$AMD_CI_WORK/out/vulkan/VERDICT.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 "$GITHUB_WORKSPACE/amd_ci/lib/announce.py" "$AMD_CI_WORK/out/vulkan"
+          echo "$?" > "$AMD_CI_WORK/out/announce_vulkan.rc"
+
+      - name: Differential (ROCm HIP bundle)
+        timeout-minutes: 100
+        run: |
+          set +e
+          ROOT=""
+          if command -v hipconfig > /dev/null; then ROOT="$(hipconfig -R)"; fi
+          python3 amd_ci/lib/ink1202_states.py --os linux --backend rocm --src-dir "$AMD_CI_WORK/src/hip" \
+            --ld-extra "$ROOT/lib" --root "$AMD_CI_WORK" --out "$AMD_CI_WORK/out/states_rocm.json"
+          python3 amd_ci/lib/differential.py \
+            --states "$AMD_CI_WORK/out/states_rocm.json" \
+            --probe amd_ci/probes/ink1202_probe.py \
+            --criteria amd_ci/criteria/ink1202_rocm.py \
+            --out-dir "$AMD_CI_WORK/out/rocm" \
+            --python python3 \
+            -- --cache "$AMD_CI_WORK/cache" --reps 3
+          cat "$AMD_CI_WORK/out/rocm/VERDICT.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 "$GITHUB_WORKSPACE/amd_ci/lib/announce.py" "$AMD_CI_WORK/out/rocm"
+          echo "$?" > "$AMD_CI_WORK/out/announce_rocm.rc"
+
+      - name: Free the work tree (keep only out/)
+        if: always()
+        run: |
+          set +e
+          du -sh "$AMD_CI_WORK" 2>/dev/null
+          rm -rf "${AMD_CI_WORK:?}/cache" "${AMD_CI_WORK:?}/src" "${AMD_CI_WORK:?}/states"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ink1202-linux
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Fail on a non-result (VOID / INCONCLUSIVE in either verdict)
+        run: |
+          set +e
+          v="$(cat "$AMD_CI_WORK/out/announce_vulkan.rc" 2>/dev/null || echo 9)"
+          r="$(cat "$AMD_CI_WORK/out/announce_rocm.rc" 2>/dev/null || echo 9)"
+          echo "announce vulkan=$v rocm=$r"
+          if [ "$v" != "0" ] || [ "$r" != "0" ]; then
+            exit 1
+          fi
