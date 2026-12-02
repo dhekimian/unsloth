@@ -1,0 +1,15 @@
+diff --git a/unsloth/utils/attention_dispatch.py b/unsloth/utils/attention_dispatch.py
+index bafb52e..13e29df 100644
+--- a/unsloth/utils/attention_dispatch.py
++++ b/unsloth/utils/attention_dispatch.py
+@@ -2346,7 +2346,9 @@ def _run_attention(
+         if use_sdpa_gqa:
+             kwargs.setdefault("enable_gqa", True)
+             with ring_kernels:
+-                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(Q, K, V, **kwargs)
++                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(
++                    Q.contiguous(), K.contiguous(), V.contiguous(), **kwargs
++                )
+             out = out.transpose(1, 2)
+             return out if cp_out_dtype is None else out.to(cp_out_dtype)
+ 
