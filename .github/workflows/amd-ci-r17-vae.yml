@@ -1,0 +1,161 @@
+name: "AMD CI r17 (gfx1151): sd.cpp MiniMax-H3 VAE ports from upstream #2476, Vulkan A/B"
+
+# One probe per OS: fork f22ff38d (Studio pin uf22ff38) vs + arm a (padding into one allocation) vs + arm c
+# (a + encoder fusion graph + Vulkan VAE shaders), H3 Ref2VA 864x480, 124-frame reference, plain decode,
+# order base,a,c,c,a,base. No tokens or secrets: every secret-looking env var is dropped, downloads are anonymous.
+
+on:
+  push:
+    branches: [amd-ci-r17-vae]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux:
+    name: "r17 sd.cpp H3 VAE on Linux RADV (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 330
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r17-vae-lnx"
+
+      - name: Host gate
+        run: |
+          set +e
+          python3 amd_ci/lib/gate.py --no-torch --out "$AMD_CI_WORK/out/host.json"
+          echo "AMD_CI_PY=$(command -v python3)" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: "sd.cpp H3 VAE A/B (Vulkan RADV)"
+        timeout-minutes: 300
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/r17"
+          timeout 17400 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/r17/r17vae_probe.py" --backend vulkan --os linux \
+            --work "$AMD_CI_WORK/r17" --out "$AMD_CI_WORK/out/r17/r17_vk_linux.json" \
+            --arms base,a,c --order base,a,c,c,a,base --steps 8 \
+            > "$AMD_CI_WORK/out/r17/r17.log" 2>&1
+          echo "probe rc=$?"
+          tail -30 "$AMD_CI_WORK/out/r17/r17.log"
+          cp "$AMD_CI_WORK"/r17/runs/*.log "$AMD_CI_WORK/out/r17/" 2>/dev/null
+          tail -c 20000 "$AMD_CI_WORK/r17/build.log" > "$AMD_CI_WORK/out/r17/build_tail.log" 2>/dev/null
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r17-vae-linux
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
+
+  windows:
+    name: "r17 sd.cpp H3 VAE on Windows (non-Docker)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 420
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "r17-vae-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stop orphans of earlier runs
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+
+      - name: "sd.cpp H3 VAE A/B (Vulkan, AMD Windows driver)"
+        timeout-minutes: 390
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out\r17" | Out-Null
+          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\amd_ci\probes\r17\r17vae_probe.py" --backend vulkan --os windows `
+            --work "$env:AMD_CI_WORK\r17" --out "$env:AMD_CI_WORK\out\r17\r17_vk_windows.json" `
+            --arms base,a,c --order base,a,c,c,a,base --steps 8 *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\r17\r17.log" | Select-Object -Last 30 | Out-String | Write-Host
+          Write-Host "probe exit $LASTEXITCODE"
+          Get-ChildItem -Path "$env:AMD_CI_WORK\r17\runs" -Filter *.log -ErrorAction SilentlyContinue |
+            Copy-Item -Destination "$env:AMD_CI_WORK\out\r17" -ErrorAction SilentlyContinue
+          if (Test-Path "$env:AMD_CI_WORK\r17\build.log") {
+            Get-Content "$env:AMD_CI_WORK\r17\build.log" -Tail 300 -Encoding UTF8 |
+              Set-Content "$env:AMD_CI_WORK\out\r17\build_tail.log" -Encoding UTF8
+          }
+          exit 0
+
+      - name: Stop leftover child processes
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK) | Where-Object { $_ -and $_.Length -gt 3 }
+          $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $left | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "stopped: $($left.Count)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r17-vae-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
