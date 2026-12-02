@@ -20,6 +20,8 @@ p.add_argument("--n-samples", type = int, default = 256)
 p.add_argument("--no-reload", action = "store_true")
 p.add_argument("--device-map", default = None)
 p.add_argument("--gc", default = "unsloth")
+p.add_argument("--padding-free", default = "auto", choices = ("auto", "0", "1"),
+               help = "auto: unset (Unsloth auto-enables padding-free, whose packed rows run blocks uncompiled); 0: padded batches, compiled blocks")
 args = p.parse_args()
 if not args.compile:
     os.environ["UNSLOTH_COMPILE_DISABLE"] = "1"
@@ -119,14 +121,17 @@ try:
         output_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), f"trainer_{os.getpid()}"),
         report_to = "none", save_strategy = "no", fp16 = (model.dtype == torch.float16), bf16 = use_bf16,
         dataset_num_proc = 1,
+        **({} if args.padding_free == "auto" else {"padding_free": args.padding_free == "1"}),
     )
     trainer = SFTTrainer(model = model, tokenizer = tok, train_dataset = ds, args = cfg)
+    res["padding_free_arg"] = args.padding_free
     res["stage"] = "train"
     dyn_utils.counters.clear()
     if torch.cuda.is_available(): torch.cuda.reset_peak_memory_stats()
     t2 = time.time()
     stats = trainer.train()
     res["train_s"] = round(time.time() - t2, 1)
+    res["padding_free_effective"] = getattr(trainer.args, "padding_free", None)
     losses = [h["loss"] for h in trainer.state.log_history if "loss" in h]
     gnorms = [h.get("grad_norm") for h in trainer.state.log_history if "loss" in h]
     res["losses"] = losses; res["grad_norms"] = gnorms

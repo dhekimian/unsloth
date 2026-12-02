@@ -34,12 +34,17 @@ from train5_probe import build_env, companion, run_pytest, sh, state_env, tail  
 
 REPO = "unsloth/Qwen3-0.6B-GGUF"
 QUANTS = {"q4km": "Qwen3-0.6B-Q4_K_M.gguf", "q8_0": "Qwen3-0.6B-Q8_0.gguf", "iq2xxs": "Qwen3-0.6B-UD-IQ2_XXS.gguf"}
-CELLS = [  # name, dtype, quant, compile, steps
-    ("bf16_q4km_c1", "bf16", "q4km", 1, 30),
-    ("bf16_q4km_c0", "bf16", "q4km", 0, 30),
-    ("fp16_q4km_c1", "fp16", "q4km", 1, 30),
-    ("bf16_q8_0_c1", "bf16", "q8_0", 1, 20),
-    ("bf16_iq2xxs_c1", "bf16", "iq2xxs", 1, 20),
+CELLS = [  # name, dtype, quant, compile, steps, padding_free ("auto" = unset: Unsloth auto-enables it; "0" = padded)
+    ("bf16_q4km_c1", "bf16", "q4km", 1, 30, "auto"),
+    ("bf16_q4km_c0", "bf16", "q4km", 0, 30, "auto"),
+    ("fp16_q4km_c1", "fp16", "q4km", 1, 30, "auto"),
+    ("bf16_q8_0_c1", "bf16", "q8_0", 1, 20, "auto"),
+    ("bf16_iq2xxs_c1", "bf16", "iq2xxs", 1, 20, "auto"),
+    # padded batches: the compiled transformer blocks actually run (padding-free rows run them uncompiled)
+    ("bf16_q4km_c1_np", "bf16", "q4km", 1, 30, "0"),
+    ("bf16_q4km_c0_np", "bf16", "q4km", 0, 30, "0"),
+    ("fp16_q4km_c1_np", "fp16", "q4km", 1, 30, "0"),
+    ("bf16_q8_0_c1_np", "bf16", "q8_0", 1, 20, "0"),
 ]
 ZOO_TESTS = ["tests/test_gguf_kernels.py", "tests/test_gguf_kernels_rocm_routes.py"]
 
@@ -105,16 +110,17 @@ def main() -> int:
     obs["download_tail"] = tail(dl_log, 800)
     dump()
     obs["cells"] = {}
-    for name, dtype, quant, comp, steps in wanted:
+    for name, dtype, quant, comp, steps, pf in wanted:
         o, log = out_dir / f"cell_{name}.json", out_dir / f"cell_{name}.log"
         cdir = out_dir / f"run_{name}"
         cdir.mkdir(parents = True, exist_ok = True)
         env = state_env(paths, {**hf,
                                 "UNSLOTH_COMPILE_LOCATION": str(cdir / "unsloth_compiled_cache")})
         cmd = [py, "-u", str(HERE / "g389_train_gguf.py"), "--model", REPO, "--gguf", QUANTS[quant], "--out", str(o),
-               "--dtype", dtype, "--steps", str(steps), "--compile", str(comp)]
+               "--dtype", dtype, "--steps", str(steps), "--compile", str(comp), "--padding-free", pf]
         rc = sh(cmd, log, timeout = args.cell_timeout, env = env, cwd = str(cdir))
-        rec: dict = {"rc": rc, "dtype": dtype, "quant": quant, "gguf": QUANTS[quant], "compile": comp, "steps": steps}
+        rec: dict = {"rc": rc, "dtype": dtype, "quant": quant, "gguf": QUANTS[quant], "compile": comp, "steps": steps,
+                     "padding_free": pf}
         if o.is_file():
             try:
                 rec.update(json.loads(o.read_text(encoding = "utf-8")))
