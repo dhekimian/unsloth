@@ -1,0 +1,193 @@
+diff --git a/studio/backend/core/inference/diffusion_attention.py b/studio/backend/core/inference/diffusion_attention.py
+index 47f4fc93e7..f15cc24114 100644
+--- a/studio/backend/core/inference/diffusion_attention.py
++++ b/studio/backend/core/inference/diffusion_attention.py
+@@ -642,6 +642,34 @@ ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
+ _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
+ 
+ 
++# gfx1151 inference copies q as well once q and k both reach the token floor (1,024^2 DiT joint attention): AOTriton
++# runs a strided q 1.1-1.57x slower than a dense one at 4.2k-4.6k tokens; the copy costs far less. 0 disables.
++ROCM_CONTIGUOUS_Q_ENV = "UNSLOTH_DIFFUSION_ROCM_CONTIGUOUS_Q"
++ROCM_CONTIGUOUS_Q_MIN_TOKENS = 2560
++_ROCM_CONTIGUOUS_Q_FLOOR: dict[int, int] = {}  # device index -> token floor, gfx1151 cards only
++
++
++def _rocm_contiguous_q_wanted(query: Any, key: Any) -> bool:
++    """Inference on gfx1151 (k/v already copied): q and k both at least the token floor, so short and cross-attention
++    calls keep the strided q."""
++    try:
++        floor = _ROCM_CONTIGUOUS_Q_FLOOR.get(query.device.index)
++        if floor is None or query.dim() != 4 or key.dim() != 4:
++            return False
++        return query.shape[1] >= floor and key.shape[1] >= floor
++    except Exception:  # noqa: BLE001
++        return False
++
++
++def _rocm_contiguous_q_floor() -> Optional[int]:
++    raw = os.environ.get(ROCM_CONTIGUOUS_Q_ENV, "").strip().lower()
++    if raw in ("0", "false", "no", "off"):
++        return None
++    if raw.isdigit():
++        return int(raw)
++    return ROCM_CONTIGUOUS_Q_MIN_TOKENS
++
++
+ def _rocm_contiguous_kv_wanted(key: Any, value: Any) -> bool:
+     """True when one head of the strided ``[B, S, H, D]`` k/v exceeds L2."""
+     try:
+@@ -671,7 +699,8 @@ def _set_arg(args: list, kwargs: dict, index: int, name: str, value: Any) -> Non
+ 
+ 
+ def _contiguous_native(native_fn: Any) -> Any:
+-    """The native backend with the gfx1151 layout fixes: q/k/v during training (token floor), else k/v over L2."""
++    """The native backend with the gfx1151 layout fixes: q/k/v during training (token floor), else k/v over L2 (and q
++    from the inference token floor)."""
+ 
+     def _contiguous_kv(*args: Any, **kwargs: Any) -> Any:
+         if kwargs.get("_parallel_config") is None:
+@@ -684,6 +713,8 @@ def _contiguous_native(native_fn: Any) -> Any:
+                 _set_arg(args, kwargs, 1, "key", _heads_major(key))
+                 _set_arg(args, kwargs, 2, "value", _heads_major(value))
+             elif _rocm_contiguous_kv_wanted(key, value):
++                if _rocm_contiguous_q_wanted(query, key):
++                    _set_arg(args, kwargs, 0, "query", _heads_major(query))
+                 _set_arg(args, kwargs, 1, "key", _heads_major(key))
+                 _set_arg(args, kwargs, 2, "value", _heads_major(value))
+         return native_fn(*args, **kwargs)
+@@ -716,7 +747,8 @@ def _install_contiguous_native() -> bool:
+ 
+ 
+ def install_rocm_contiguous_kv(target: Any) -> bool:
+-    """gfx1151 only: k/v over L2 reach SDPA contiguous (q is not copied). False elsewhere: other GPUs untouched."""
++    """gfx1151 only: k/v over L2 reach SDPA contiguous, q too from the token floor. False elsewhere: other GPUs
++    untouched."""
+     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+         return False
+     if not _is_cuda_rocm(target) or _rocm_gfx_arch(target) not in ROCM_CONTIGUOUS_KV_ARCHES:
+@@ -740,6 +772,11 @@ def install_rocm_contiguous_kv(target: Any) -> bool:
+     if l2 <= 0:
+         return False
+     _ROCM_CONTIGUOUS_KV_L2[index] = l2
++    floor = _rocm_contiguous_q_floor()
++    if floor is None:
++        _ROCM_CONTIGUOUS_Q_FLOOR.pop(index, None)
++    else:
++        _ROCM_CONTIGUOUS_Q_FLOOR[index] = floor
+     return _install_contiguous_native()
+ 
+ 
+diff --git a/studio/backend/tests/test_diffusion_attention_rocm_contiguous_kv.py b/studio/backend/tests/test_diffusion_attention_rocm_contiguous_kv.py
+index bfd9c291a7..ed4500d452 100644
+--- a/studio/backend/tests/test_diffusion_attention_rocm_contiguous_kv.py
++++ b/studio/backend/tests/test_diffusion_attention_rocm_contiguous_kv.py
+@@ -27,7 +27,9 @@ def registry(monkeypatch):
+         backends, AttentionBackendName.NATIVE, backends[AttentionBackendName.NATIVE]
+     )
+     monkeypatch.setattr(da, "_ROCM_CONTIGUOUS_KV_L2", {})
++    monkeypatch.setattr(da, "_ROCM_CONTIGUOUS_Q_FLOOR", {})
+     monkeypatch.delenv(da.ROCM_CONTIGUOUS_KV_ENV, raising = False)
++    monkeypatch.delenv(da.ROCM_CONTIGUOUS_Q_ENV, raising = False)
+     return backends
+ 
+ 
+@@ -52,6 +54,7 @@ def test_other_gpus_keep_the_stock_native_backend(registry, monkeypatch, arch, r
+     native = registry[AttentionBackendName.NATIVE]
+     assert da.install_rocm_contiguous_kv(TARGET) is False
+     assert registry[AttentionBackendName.NATIVE] is native
++    assert da._ROCM_CONTIGUOUS_Q_FLOOR == {}
+ 
+ 
+ def test_kill_switch(registry, monkeypatch):
+@@ -112,3 +115,90 @@ def test_wrapper_hands_sdpa_contiguous_kv_and_keeps_outputs(registry, monkeypatc
+     small = (t[:, :8] for t in (q, k, v))
+     wrapped(*small)
+     assert seen.pop() == (False, False)
++
++
++def _spy_layouts(monkeypatch):
++    seen = []
++    real = torch.nn.functional.scaled_dot_product_attention
++
++    def spy(*args, **kwargs):
++        seen.append(
++            (
++                kwargs["query"].is_contiguous(),
++                kwargs["key"].is_contiguous(),
++                kwargs["value"].is_contiguous(),
++            )
++        )
++        return real(*args, **kwargs)
++
++    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy)
++    return seen
++
++
++def test_install_records_the_inference_q_floor_on_gfx1151(registry, monkeypatch):
++    _fake_card(monkeypatch)
++    assert da.install_rocm_contiguous_kv(TARGET) is True
++    assert da._ROCM_CONTIGUOUS_Q_FLOOR == {0: da.ROCM_CONTIGUOUS_Q_MIN_TOKENS}
++    assert da.ROCM_CONTIGUOUS_Q_MIN_TOKENS == 2560
++
++
++@pytest.mark.parametrize("raw, floor", [("", 2560), ("auto", 2560), ("8192", 8192)])
++def test_env_moves_the_inference_q_floor(registry, monkeypatch, raw, floor):
++    _fake_card(monkeypatch)
++    monkeypatch.setenv(da.ROCM_CONTIGUOUS_Q_ENV, raw)
++    assert da.install_rocm_contiguous_kv(TARGET) is True
++    assert da._ROCM_CONTIGUOUS_Q_FLOOR == {0: floor}
++
++
++@pytest.mark.parametrize("off", ["0", "off", "false", "no", " OFF "])
++def test_q_kill_switch_keeps_the_kv_copies(registry, monkeypatch, off):
++    _fake_card(monkeypatch)
++    monkeypatch.setenv(da.ROCM_CONTIGUOUS_Q_ENV, off)
++    assert da.install_rocm_contiguous_kv(TARGET) is True
++    assert da._ROCM_CONTIGUOUS_Q_FLOOR == {}
++    monkeypatch.setattr(da, "_ROCM_CONTIGUOUS_KV_L2", {None: 1 << 12})
++    seen = _spy_layouts(monkeypatch)
++    q, k, v = (torch.randn(1, 64, 2, 16) for _ in range(3))
++    registry[AttentionBackendName.NATIVE](q, k, v)
++    assert seen.pop() == (False, True, True)
++
++
++def test_wrapper_copies_q_from_the_floor_and_keeps_outputs(registry, monkeypatch):
++    _fake_card(monkeypatch)
++    da.install_rocm_contiguous_kv(TARGET)
++    monkeypatch.setattr(da, "_ROCM_CONTIGUOUS_KV_L2", {None: 1 << 12})
++    monkeypatch.setattr(da, "_ROCM_CONTIGUOUS_Q_FLOOR", {None: 64})
++    wrapped = registry[AttentionBackendName.NATIVE]
++    seen = _spy_layouts(monkeypatch)
++    g = torch.Generator().manual_seed(0)
++    q, k, v = (torch.randn(1, 64, 2, 16, generator = g) for _ in range(3))
++    ref = wrapped.__wrapped__(q, k, v)
++    assert seen.pop() == (False, False, False)
++    assert torch.equal(wrapped(q, k, v), ref)
++    assert seen.pop() == (True, True, True)
++    assert torch.equal(wrapped(query = q, key = k, value = v), ref)
++    assert seen.pop() == (True, True, True)
++    # below the floor: k/v over L2 are still copied, q keeps its layout
++    below = [t[:, :63] for t in (q, k, v)]
++    assert torch.equal(wrapped(*below), wrapped.__wrapped__(*below))
++    seen.pop()
++    assert seen.pop() == (False, True, True)
++    # cross-attention to a short sequence: q keeps its layout
++    long_q = torch.randn(1, 64, 2, 16, generator = g)
++    kk, vv = (torch.randn(1, 63, 2, 16, generator = g) for _ in range(2))
++    wrapped(long_q, kk, vv)
++    assert seen.pop() == (False, True, True)
++
++
++def test_q_floor_table_is_per_card():
++    q = torch.zeros(1, 4096, 2, 8)
++    assert not da._rocm_contiguous_q_wanted(q, q)  # no entry (CUDA / MPS / CPU, other ROCm archs)
++    assert not da._rocm_contiguous_q_wanted(torch.zeros(4096, 2, 8), q)
++
++
++def test_nvidia_cuda_keeps_the_stock_native_backend_and_no_q_floor(registry, monkeypatch):
++    monkeypatch.setattr(da, "_is_cuda_nvidia", lambda target: True)
++    native = registry[AttentionBackendName.NATIVE]
++    assert da.install_rocm_contiguous_kv(TARGET) is False
++    assert registry[AttentionBackendName.NATIVE] is native
++    assert da._ROCM_CONTIGUOUS_Q_FLOOR == {} and da._ROCM_CONTIGUOUS_KV_L2 == {}
