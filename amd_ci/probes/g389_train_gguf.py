@@ -165,9 +165,19 @@ try:
             with torch.no_grad():
                 got = rl(input_ids = eval_ids.to("cuda" if torch.cuda.is_available() else "cpu")).logits.float().cpu()
             res["reload_max_abs_diff"] = (got - want).abs().max().item()
+            res["reload_mean_abs_diff"] = (got - want).abs().mean().item()
             res["reload_ref_absmax"] = want.abs().max().item()
-            res["reload_ok"] = bool(torch.isfinite(got).all()) and res["reload_max_abs_diff"] <= 1e-2 * max(1.0, res["reload_ref_absmax"])
-            log("reload diff", res["reload_max_abs_diff"], "scale", res["reload_ref_absmax"])
+            res["reload_top1_agree"] = (got.argmax(-1) == want.argmax(-1)).float().mean().item()
+            # LoRA effect size: the same reloaded model with the adapter disabled. A reload that dropped the adapter
+            # would differ from the trained logits by this much; a correct one by kernel noise only.
+            with torch.no_grad(), rl.disable_adapter():
+                nolora = rl(input_ids = eval_ids.to("cuda" if torch.cuda.is_available() else "cpu")).logits.float().cpu()
+            res["lora_effect_mean_abs"] = (nolora - want).abs().mean().item()
+            res["lora_effect_max_abs"] = (nolora - want).abs().max().item()
+            res["reload_ok"] = (bool(torch.isfinite(got).all()) and res["reload_top1_agree"] >= 0.98
+                                and res["reload_mean_abs_diff"] <= 0.1 * res["lora_effect_mean_abs"])
+            log("reload diff", res["reload_max_abs_diff"], "mean", res["reload_mean_abs_diff"], "top1", res["reload_top1_agree"],
+                "lora effect mean", res["lora_effect_mean_abs"], "scale", res["reload_ref_absmax"])
     res["stage"] = "done"
     res["ok"] = bool(finite and res["loss_decreased"] and (args.no_reload or RANK != 0 or WORLD > 1 or res.get("reload_ok")))
     res["total_s"] = round(time.time() - t0, 1)

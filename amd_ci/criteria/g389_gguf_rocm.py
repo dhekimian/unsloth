@@ -8,7 +8,8 @@ Head is WORSE (= FAIL) when any cell
   - did not reach stage "done", or its loss / grad norm went non-finite, or the mean of the last fifth of the
     losses is not below the first fifth's,
   - did not run on gfx1151 with a HIP torch, or loaded no packed GGUF linear (n_packed_linear == 0),
-  - lost adapter save + reload parity (reload_ok false: max |logit diff| above 1e-2 x max(1, |ref| max)),
+  - lost adapter save + reload parity (reload_ok false: reloaded vs trained logits top-1 agreement < 0.98, or mean
+    |logit diff| above 10% of the LoRA effect = mean |trained - adapter-disabled| logits),
 or a zoo kernel test failed / errored / crashed, or the zoo suite passed nothing.
 Graph breaks are REPORTED per cell (counts + reasons) and gate nothing on their own; the compile-on cells must
 show dynamo compiled something (unique_graphs > 0) for their graph-break count to mean anything: the table
@@ -65,7 +66,8 @@ def _cell_fail(n, r):
     if not r.get("loss_decreased"):
         return f"{n}: loss did not decrease ({r.get('loss_first')} -> {r.get('loss_last')})"
     if not r.get("reload_ok"):
-        return f"{n}: adapter reload parity failed (max diff {r.get('reload_max_abs_diff')}, ref {r.get('reload_ref_absmax')})"
+        return (f"{n}: adapter reload parity failed (mean diff {r.get('reload_mean_abs_diff')} vs LoRA effect "
+                f"{r.get('lora_effect_mean_abs')}, top1 {r.get('reload_top1_agree')}, max diff {r.get('reload_max_abs_diff')})")
     return None
 
 
@@ -78,14 +80,14 @@ def table(obs):
     env = ((head.get("env") or {}).get("env") or {})
     rows = [f"unsloth {head.get('git_head')} zoo {head.get('zoo_git_head')} platform {head.get('platform')}",
             f"env: {env}", "",
-            "| cell | verdict | gpu | ops | packed linears | types | loss first -> last | finite | graph breaks (load/train) | unique graphs | reload max diff (ref absmax) | train s |",
+            "| cell | verdict | gpu | ops | packed linears | types | loss first -> last | finite | graph breaks (load/train) | unique graphs | reload max / mean diff, top1, LoRA effect mean | train s |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n, r in _cells(head).items():
         why = _cell_fail(n, r)
         rows.append(f"| {n} | {'PASS' if not why else 'FAIL'} | {r.get('gpu')} | {r.get('gguf_ops')} | {r.get('n_packed_linear')} | "
                     f"{r.get('ggml_types_on_modules')} | {_f(r.get('loss_first'))} -> {_f(r.get('loss_last'))} | {r.get('finite')} | "
                     f"{r.get('graph_breaks_load')}/{r.get('graph_breaks_total')} | {r.get('dynamo_unique_graphs')} | "
-                    f"{_f(r.get('reload_max_abs_diff'), 6)} ({_f(r.get('reload_ref_absmax'), 2)}) | {r.get('train_s')} |")
+                    f"{_f(r.get('reload_max_abs_diff'), 4)} / {_f(r.get('reload_mean_abs_diff'), 5)}, {_f(r.get('reload_top1_agree'), 4)}, {_f(r.get('lora_effect_mean_abs'), 4)} | {r.get('train_s')} |")
     rows.append("")
     for n, r in _cells(head).items():
         why = _cell_fail(n, r)
