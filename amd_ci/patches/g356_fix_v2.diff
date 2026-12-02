@@ -1,0 +1,49 @@
+diff --git a/unsloth/kernels/moe/grouped_gemm/interface.py b/unsloth/kernels/moe/grouped_gemm/interface.py
+index fb0cd9cf22..74272e2c75 100644
+--- a/unsloth/kernels/moe/grouped_gemm/interface.py
++++ b/unsloth/kernels/moe/grouped_gemm/interface.py
+@@ -711,6 +711,13 @@ def _fit_dW_tiles_to_card(
+     return fitted
+ 
+ 
++def _rocm_gathered_dW(permute_x, permute_y):
++    """ROCm per-expert dW with a gathered operand (permute_x: X rows, permute_y: dY rows) runs one stage. Pipelined,
++    its indirect row loads fault on gfx1151 (illegal memory access tuning hidden 512, 16 experts). Stages do not change
++    the accumulation order. NVIDIA: False."""
++    return bool(permute_x or permute_y) and is_rocm_torch(torch)
++
++
+ def _launch_grouped_gemm_dW(
+     X: torch.Tensor,
+     dY: torch.Tensor,
+@@ -876,10 +883,11 @@ def _launch_grouped_gemm_dW(
+         kernel_args["ACCUMULATE"] = True
+     if per_expert:
+         kernel_args["EXPERTS_POW2"] = triton.next_power_of_2(num_experts)
+-        if X.element_size() >= 4:
++        if X.element_size() >= 4 or _rocm_gathered_dW(permute_x, permute_y):
+             # fp32 operands (fp32 RMSNorm outputs in a bf16 full finetune): the tf32 dot reads both tiles
+             # M-major, and a multi-stage pipeline doubles shared memory and halves occupancy; one stage is
+             # faster for every tile measured. The legacy kernel never pipelines this loop either.
++            # ROCm, gathered rows: see _rocm_gathered_dW.
+             num_stages = 1
+ 
+     if not autotune:
+diff --git a/unsloth/kernels/moe/grouped_gemm/kernels/backward.py b/unsloth/kernels/moe/grouped_gemm/kernels/backward.py
+index 0720ff8989..6fe90fe0de 100644
+--- a/unsloth/kernels/moe/grouped_gemm/kernels/backward.py
++++ b/unsloth/kernels/moe/grouped_gemm/kernels/backward.py
+@@ -593,9 +593,11 @@ def _grouped_gemm_dW_per_expert_kernel(
+ 
+ def _prune_dW_per_expert_configs(configs, args, **kwargs):
+     pruned = prune_kernel_configs_backward_dW(configs, args, **kwargs)
+-    if kwargs["x_ptr"].element_size() < 4:
++    from ..interface import _rocm_gathered_dW
++
++    if kwargs["x_ptr"].element_size() < 4 and not _rocm_gathered_dW(kwargs["PERMUTE_X"], kwargs["PERMUTE_Y"]):
+         return pruned
+-    # fp32 operands: single stage (see _launch_grouped_gemm_dW); drop the duplicates that leaves.
++    # fp32 operands, or ROCm gathered rows: single stage (see _launch_grouped_gemm_dW); drop the duplicates that leaves.
+     seen, single = set(), []
+     for config in pruned:
+         key = (tuple(sorted(config.kwargs.items())), config.num_warps)
