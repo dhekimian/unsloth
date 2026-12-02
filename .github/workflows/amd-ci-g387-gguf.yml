@@ -51,8 +51,9 @@ jobs:
           set -euo pipefail
           export UV_EXTRA_INDEX_URL="https://pypi.org/simple"
           V="$AMD_CI_WORK/venv"
-          uv venv -q --seed --python python3 "$V"
-          PIP="uv pip install --python $V/bin/python --index-strategy unsafe-best-match"
+          python3 -m venv "$V"
+          "$V/bin/python" -m pip install -q --upgrade pip 2>&1 | tail -2
+          PIP="$V/bin/python -m pip install -q --disable-pip-version-check"
           $PIP --index-url https://repo.amd.com/rocm/whl/gfx1151/ --extra-index-url https://pypi.org/simple \
             "torch==2.11.0+rocm7.13.0" "torchvision==0.26.0+rocm7.13.0" 2>&1 | tail -5
           $PIP --extra-index-url https://pypi.org/simple transformers==5.24.1 trl==1.18.2 peft==0.22.0 accelerate \
