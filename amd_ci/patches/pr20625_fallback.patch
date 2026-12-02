@@ -1,0 +1,326 @@
+diff --git a/studio/backend/core/inference/gpu_residency.py b/studio/backend/core/inference/gpu_residency.py
+index c4822c067..ead418ce3 100644
+--- a/studio/backend/core/inference/gpu_residency.py
++++ b/studio/backend/core/inference/gpu_residency.py
+@@ -553,6 +553,51 @@ def _metal_pool() -> tuple[Optional[dict[int, dict]], Optional[str]]:
+     return {0: {"free_mib": min(wired, available) // (1024 * 1024), "metal": True}}, None
+ 
+ 
++_SYSFS_ROOT = "/sys"
++
++
++def _linux_rocm_apu_ids() -> set[int]:
++    if not sys.platform.startswith("linux"):
++        return set()
++    try:
++        from core.inference.llama_cpp import LlamaCppBackend
++        from utils.hardware.hardware import (
++            _rocm_device_ordinal_active,
++            _rocm_visibility_masks_are_stacked,
++        )
++
++        if _rocm_device_ordinal_active() or _rocm_visibility_masks_are_stacked():
++            return set()
++        return set(LlamaCppBackend._rocm_unified_memory_gpu_ids())
++    except Exception:  # noqa: BLE001
++        return set()
++
++
++def _amd_apu_pool(gpu: int) -> Optional[dict]:
++    try:
++        from core.inference.llama_cpp import LlamaCppBackend
++        from core.inference.video_minimax_h3 import amdgpu_gtt_reading, amdgpu_vram_free_bytes
++        from utils.hardware.hardware import _rocm_kfd_gpu_pci_ids
++
++        pci_ids = _rocm_kfd_gpu_pci_ids()
++        if not 0 <= gpu < len(pci_ids):
++            return None
++        slot = pci_ids[gpu].lower()
++        gtt_free, gtt_known = amdgpu_gtt_reading(slot, _SYSFS_ROOT)
++        vram_free = amdgpu_vram_free_bytes(slot, _SYSFS_ROOT)
++        available = LlamaCppBackend._available_system_memory_mib()
++    except Exception as exc:  # noqa: BLE001
++        logger.warning("gpu_residency: AMD APU memory probe failed: %s", exc)
++        return None
++    if gtt_free is None or not gtt_known or vram_free is None or available is None:
++        return None
++    mib = 1024 * 1024
++    return {
++        "free_mib": vram_free // mib + min(gtt_free // mib, max(int(available), 0)),
++        "apu_pool": True,
++    }
++
++
+ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
+     """{physical id: {free_mib, total_mib}} or (None, reason) when the host can't be priced."""
+     try:
+@@ -569,8 +614,14 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
+     if util.get("index_kind") != "physical":
+         return None, "unmapped_gpus"
+     rows: dict[int, dict] = {}
++    apus = _linux_rocm_apu_ids() if util.get("backend") == "rocm" else set()
+     for device in util.get("devices") or ():
+         total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
++        if device["index"] in apus:
++            pool = _amd_apu_pool(device["index"])
++            if pool is not None:
++                rows[device["index"]] = pool
++                continue
+         if device.get("unified_memory") or device.get("shared_memory") or not total_gb:
+             rows[device["index"]] = {"unified": True}
+             continue
+@@ -584,6 +635,25 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
+     return rows, None
+ 
+ 
++def _apu_weight_budget_mib(gpu: int, free_adjustment_mib: int) -> Optional[int]:
++    from core.inference.diffusion_memory import DeviceMemory, _safe_device_budget_mib
++    from utils.hardware import trusted_mem_get_info
++
++    ordinal = _ordinal_for_physical(gpu)
++    try:
++        free_bytes, total_bytes = trusted_mem_get_info(ordinal)
++    except Exception:  # noqa: BLE001
++        return None
++    memory = DeviceMemory(
++        "rocm",
++        f"cuda:{ordinal}",
++        "unified_memory",
++        max(0, (free_bytes >> 20) + free_adjustment_mib),
++        total_bytes >> 20,
++    )
++    return _safe_device_budget_mib(memory)
++
++
+ def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
+     """The diffusion planner's verdict for this load at the free memory left: "fits" never means streaming weights."""
+     from core.inference.diffusion_memory import (
+@@ -625,6 +695,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
+     # A resident still loading has not allocated its weights yet either, so live free VRAM misses all of it.
+     loading = {name for name in records if name != owner and _media_busy(name)[0]}
+     info: dict[str, Any] = {"need_mib": {}, "free_mib": {}, "short_mib": {}, "reason": "fits"}
++    kind = getattr(need_mib, "kind", None)
+     for gpu, mib in need_mib.items():
+         row = rows.get(gpu)
+         if row is None:
+@@ -646,13 +717,25 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
+             # Reloading the same owner frees what it holds now.
+             free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
+         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
+-        if free < mib + FIT_MARGIN_MIB:
+-            info["short_mib"][gpu] = int(mib + FIT_MARGIN_MIB - free)
++        short = mib + FIT_MARGIN_MIB - free
++        if short <= 0 and kind in ("image", "video") and row.get("apu_pool"):
++            from core.inference.diffusion_memory import DEFAULT_BASE_OVERHEAD_MIB
++
++            # HIP may expose only one of the carve-out and GTT pools.
++            budget = _apu_weight_budget_mib(gpu, free - row["free_mib"])
++            if budget is None:
++                return False, {"reason": "probe_error", "gpu": gpu}
++            weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
++            if weight_need > budget:
++                info["need_mib"][gpu], info["free_mib"][gpu] = weight_need, budget
++                short = weight_need - budget
++        if short > 0:
++            info["short_mib"][gpu] = int(short)
+             info["reason"] = "short"
+     if info["short_mib"]:
+         return False, info
+-    if getattr(need_mib, "kind", None) == "image":
+-        for gpu in [g for g in need_mib if not rows[g].get("metal")]:
++    if kind == "image":
++        for gpu in [g for g in need_mib if not (rows[g].get("metal") or rows[g].get("apu_pool"))]:
+             if not _keeps_transformer_resident(
+                 need_mib, gpu, info["free_mib"][gpu], rows[gpu]["total_mib"]
+             ):
+diff --git a/studio/backend/tests/test_gpu_residency_coexistence.py b/studio/backend/tests/test_gpu_residency_coexistence.py
+index 031aba90f..a39e7bcff 100644
+--- a/studio/backend/tests/test_gpu_residency_coexistence.py
++++ b/studio/backend/tests/test_gpu_residency_coexistence.py
+@@ -3,6 +3,7 @@
+ 
+ """Tests for core/inference/gpu_residency.py: pricing image and video loads that stay on a GPU beside chat."""
+ 
++import os
+ import tempfile
+ import unittest
+ from pathlib import Path
+@@ -449,6 +450,178 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
+             self.assertFalse(gr.mlx_slots_outgrow_price(o, 4))
+ 
+ 
++GIB = 1024 * MIB
++
++
++def _amdgpu_card(root: Path, card: int, slot: str, vram, gtt):
++    device = root / "class" / "drm" / f"card{card}" / "device"
++    device.mkdir(parents = True)
++    (device / "vendor").write_text("0x1002\n")
++    (device / "uevent").write_text(f"DRIVER=amdgpu\nPCI_SLOT_NAME={slot}\n")
++    for pool, (total, used) in (("vram", vram), ("gtt", gtt)):
++        (device / f"mem_info_{pool}_total").write_text(f"{total}\n")
++        (device / f"mem_info_{pool}_used").write_text(f"{used}\n")
++
++
++class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
++    SLOT = "0000:c5:00.0"
++
++    def setUp(self):
++        super().setUp()
++        self._tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(self._tmp.cleanup)
++        self.root = Path(self._tmp.name)
++        self.available_mib = 100 * 1024
++
++    def _card(
++        self,
++        vram = (1 * GIB, 0),
++        gtt = (112 * GIB, 0),
++    ):
++        _amdgpu_card(self.root, 1, self.SLOT, vram, gtt)
++        self.hip_memory = (gtt[0] - gtt[1], gtt[0])
++
++    def _check(
++        self,
++        need,
++        owner = arb.DIFFUSION,
++        *,
++        apus = (0,),
++        row = None,
++        pci = None,
++    ):
++        from core.inference.llama_cpp import LlamaCppBackend
++
++        row = row or {"index": 0, "vram_total_gb": 1.0, "vram_used_gb": 0.5, "unified_memory": True}
++        util = {"backend": "rocm", "index_kind": "physical", "devices": [row]}
++        with (
++            _cuda(),
++            patch("utils.hardware.get_visible_gpu_utilization", return_value = util),
++            patch(
++                "utils.hardware.trusted_mem_get_info",
++                return_value = getattr(self, "hip_memory", None),
++            ),
++            patch.object(gr, "_SYSFS_ROOT", str(self.root), create = True),
++            patch.object(gr, "_linux_rocm_apu_ids", return_value = set(apus), create = True),
++            patch(
++                "utils.hardware.hardware._rocm_kfd_gpu_pci_ids",
++                return_value = [self.SLOT] if pci is None else pci,
++            ),
++            patch.object(
++                LlamaCppBackend,
++                "_available_system_memory_mib",
++                staticmethod(lambda: self.available_mib),
++            ),
++        ):
++            return gr.can_load_alongside(owner, need)
++
++    def test_an_apu_beside_a_resident_chat_model_is_priced_as_one_pool(self):
++        self._card(vram = (1 * GIB, 512 * MIB), gtt = (112 * GIB, 18 * GIB))
++        fits, info = self._check(_need({0: 20 * 1024}, 18 * 1024, 2 * 1024, kind = "image"))
++        self.assertTrue(fits)
++        self.assertEqual(info["free_mib"], {0: 512 + 94 * 1024})
++
++    def test_gtt_is_capped_at_available_ram_and_the_carve_out_is_not(self):
++        self._card(vram = (1 * GIB, 0), gtt = (112 * GIB, 0))
++        self.available_mib = 10 * 1024
++        _, info = self._check(_need({0: 1}))
++        self.assertEqual(info["free_mib"], {0: 1024 + 10 * 1024})
++        fits, info = self._check(_need({0: 11 * 1024 - gr.FIT_MARGIN_MIB + 1}))
++        self.assertFalse(fits)
++        self.assertEqual((info["reason"], info["short_mib"]), ("short", {0: 1}))
++
++    def test_a_full_pool_is_short_with_numbers(self):
++        self._card(gtt = (112 * GIB, 110 * GIB))
++        fits, info = self._check(_need({0: 4096}))
++        self.assertFalse(fits)
++        self.assertEqual(info["reason"], "short")
++        self.assertEqual(info["free_mib"], {0: 1024 + 2 * 1024})
++
++    def test_idle_headroom_of_other_residents_is_still_subtracted(self):
++        self._card()
++        self._resident(arb.VIDEO, {0}, _need({0: 5000}, weights = 3000, headroom = 2000))
++        _, info = self._check(_need({0: 1}, kind = "other"))
++        self.assertEqual(info["free_mib"], {0: 1024 + 100 * 1024 - 2000})
++
++    def test_the_apu_reading_wins_over_whatever_the_telemetry_row_says(self):
++        self._card()
++        row = {"index": 0, "vram_total_gb": 113.0, "vram_used_gb": 112.0}
++        _, info = self._check(_need({0: 1}), row = row)
++        self.assertEqual(info["free_mib"], {0: 1024 + 100 * 1024})
++
++    def test_media_admission_leaves_the_unified_planner_reserve(self):
++        from core.inference import diffusion_memory
++
++        self._card(gtt = (112 * GIB, 64 * GIB))
++        self.available_mib = 48 * 1024
++        weights, headroom = 45 * 1024, 2 * 1024
++        for kind, owner in (("image", arb.DIFFUSION), ("video", arb.VIDEO)):
++            need = _need({0: weights + headroom}, weights, headroom, kind = kind)
++            with (
++                self.subTest(kind = kind),
++                _parent_ids((0,)),
++                patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
++            ):
++                fits, info = self._check(need, owner)
++                self.assertFalse(fits, info)
++                self.assertEqual(info["reason"], "short")
++                self.assertEqual(
++                    info["short_mib"][0], int(112 * 1024 * 0.20) + weights + 2048 - 48 * 1024
++                )
++
++    def test_hip_budget_uses_its_own_scope(self):
++        from core.inference import diffusion_memory
++
++        self._card(vram = (GIB, GIB // 2), gtt = (64 * GIB, 29 * GIB))
++        self.available_mib = 48 * 1024
++        with (
++            patch.object(diffusion_memory.sys, "platform", "linux"),
++            patch.object(diffusion_memory, "_torch_is_rocm", return_value = True),
++            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
++        ):
++            fits, info = self._check(_need({0: 29 * 1024}, 25 * 1024, 4 * 1024, kind = "image"))
++        self.assertTrue(fits, info)
++
++    def test_unreadable_readings_keep_the_default_deny(self):
++        denied = (False, {"reason": "unified_memory", "gpu": 0})
++        self.assertEqual(self._check(_need({0: 1})), denied)
++        self._card()
++        self.assertEqual(self._check(_need({0: 1}), pci = []), denied)
++        self.available_mib = None
++        self.assertEqual(self._check(_need({0: 1})), denied)
++        self.available_mib = 100 * 1024
++        (self.root / "class/drm/card1/device/mem_info_gtt_used").unlink()
++        self.assertEqual(self._check(_need({0: 1})), denied)
++
++    def test_a_discrete_amd_card_keeps_its_vram_row(self):
++        self._card()
++        row = {"index": 0, "vram_total_gb": 24.0, "vram_used_gb": 4.0}
++        _, info = self._check(_need({0: 1}), apus = (), row = row)
++        self.assertEqual(info["free_mib"], {0: 20 * 1024})
++
++    def test_unavailable_apu_sysfs_keeps_usable_driver_telemetry(self):
++        row = {"index": 0, "vram_total_gb": 100.0, "vram_used_gb": 17.0}
++        fits, info = self._check(_need({0: 5 * 1024}), row = row)
++        self.assertTrue(fits, info)
++        self.assertEqual(info["free_mib"], {0: 83 * 1024})
++
++    def test_off_linux_no_device_is_an_apu_here(self):
++        with patch.object(gr.sys, "platform", "win32"):
++            self.assertEqual(gr._linux_rocm_apu_ids(), set())
++
++    def test_stacked_rocm_masks_do_not_guess_a_physical_apu(self):
++        from core.inference.llama_cpp import LlamaCppBackend
++        with (
++            patch.object(gr.sys, "platform", "linux"),
++            patch.dict(os.environ, {"ROCR_VISIBLE_DEVICES": "1", "HIP_VISIBLE_DEVICES": "0"}),
++            patch.object(
++                LlamaCppBackend, "_rocm_unified_memory_gpu_ids", return_value = {0}
++            ) as classify,
++        ):
++            self.assertEqual(gr._linux_rocm_apu_ids(), set())
++        classify.assert_not_called()
++
++
+ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
+     def setUp(self):
+         import json
