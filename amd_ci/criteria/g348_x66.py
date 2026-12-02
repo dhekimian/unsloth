@@ -30,8 +30,11 @@ def gates(obs):
     for r in _group(obs, "K"):
         st = r.get("e2e_stats") or {}
         out.append(("kill switch arm: Triton transpose not engaged", (st.get("triton") or 0) == 0 and (st.get("torch") or 0) > 0, str(st)))
-    g = (obs.get("head") or {}).get("gate") or {}
-    out.append(("fp64 oracle gate on gfx1151 PASS", g.get("verdict") == "PASS", str(g.get("fail") or g.get("error"))[:300]))
+    stages = (obs.get("head") or {}).get("gate_stages") or {}
+    for tag in ("real", "kernel"):
+        g = stages.get(tag) or {}
+        out.append((f"gate {tag} on gfx1151 PASS (fp64 oracle / bitwise / int64 / compile)", g.get("verdict") == "PASS",
+                    str(g.get("fail") or g.get("error"))[:300]))
     p = (obs.get("head") or {}).get("pytest") or {}
     out.append(("unit tests on gfx1151 pass", p.get("rc") == 0, str(p.get("log_tail", ""))[-300:]))
     return out
@@ -58,6 +61,8 @@ def table(obs):
                     f"stats {r.get('e2e_stats')}, peak {e.get('peak_gib')} GiB")
         if r.get("sweep"):
             rows.append(f"sweep: `{r.get('sweep')}`")
+    for tag, g in ((obs.get("head") or {}).get("gate_stages") or {}).items():
+        rows.append(f"gate {tag}: verdict {g.get('verdict')} fail {g.get('fail')} error {str(g.get('error'))[:200]}")
     return "\n".join(rows)
 
 

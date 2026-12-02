@@ -97,13 +97,20 @@ def main() -> int:
     gdir.mkdir(parents = True, exist_ok = True)
     env = state_env([ck["head"], uns], {"UNSLOTH_COMPILE_LOCATION": str(gdir / "unsloth_compiled_cache"),
                                         "TORCHINDUCTOR_CACHE_DIR": str(gdir / "inductor_cache")})
-    rc = sh([py, "-u", str(HERE / "g348_gate.py"), "--out", str(gdir / "gate.json")], gdir / "gate.log",
-            timeout = 1800, env = env, cwd = str(gdir))
-    g = {"rc": rc, "log_tail": tail(gdir / "gate.log", 2000)}
-    if (gdir / "gate.json").is_file():
-        g.update(json.loads((gdir / "gate.json").read_text(encoding = "utf-8")))
-    obs["gate"] = g
-    dump()
+    # Each stage its own process: real dims first (nothing else launched before it), then the kernel checks, then the
+    # small dims with the kill switch alone (no new code runs in that process) and with the helper.
+    obs["gate_stages"] = {}
+    for tag, extra in (("real", ["--parts", "moe", "--dims", "real"]), ("kernel", ["--parts", "kernel,int64,compile"]),
+                       ("small_off", ["--parts", "moe", "--dims", "small", "--arms", "0"]),
+                       ("small_on", ["--parts", "moe", "--dims", "small", "--arms", "1"])):
+        gj, gl = gdir / f"gate_{tag}.json", gdir / f"gate_{tag}.log"
+        rc = sh([py, "-u", str(HERE / "g348_gate.py"), "--out", str(gj), *extra], gl, timeout = 1800, env = env,
+                cwd = str(gdir))
+        g = {"rc": rc, "log_tail": tail(gl, 1500)}
+        if gj.is_file():
+            g.update(json.loads(gj.read_text(encoding = "utf-8")))
+        obs["gate_stages"][tag] = g
+        dump()
     junit = gdir / "pytest.xml"
     rc = sh([py, "-m", "pytest", "-q", "-o", "addopts=", "-p", "no:cacheprovider", f"--junitxml={junit}",
              "tests/test_moe_weight_transpose.py"], gdir / "pytest.log", timeout = 900, env = env, cwd = ck["head"])

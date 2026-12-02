@@ -218,7 +218,10 @@ def main() -> int:
             with torch.no_grad():
                 lm_head.weight.normal_(0, 0.02)
             lm_head.requires_grad_(False)
-            body.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+            # Reentrant, as Unsloth's own checkpointing: the first forward runs without grad, the replay with it.
+            # (Non-reentrant torch checkpointing raises CheckpointError on the unsloth_triton path at the base too.)
+            body.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+            body.enable_input_require_grads()
             body.config.use_cache = False
             lcfg = LoraConfig(r = 16, lora_alpha = 16, lora_dropout = 0.0, bias = "none",
                               target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"],

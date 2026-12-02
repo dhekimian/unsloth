@@ -18,8 +18,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required = True)
     ap.add_argument("--big", type = int, default = 1)
+    ap.add_argument("--parts", default = "kernel,int64,device,compile,moe")
+    ap.add_argument("--dims", default = "small,real")
+    ap.add_argument("--arms", default = "0,1")
     args = ap.parse_args()
-    res = {"checks": {}, "fail": []}
+    res = {"checks": {}, "fail": [], "args": vars(args)}
+    parts, arm_list = set(args.parts.split(",")), args.arms.split(",")
+    DIMS = {"small": (512, 256, 16, 4, 512), "real": (2048, 768, 128, 8, 1024)}
 
     def rec(name, ok, **kw):
         res["checks"][name] = {"ok": bool(ok), **kw}
@@ -45,53 +50,57 @@ def main():
                 stats[k] = 0
 
         # 1. kernel vs ATen, dtypes x shapes, bitwise
-        os.environ["UNSLOTH_MOE_TRITON_TRANSPOSE"] = "1"
-        bad = []
-        for dt in (torch.bfloat16, torch.float16, torch.float32):
-            for shp in ((128, 2048, 1536), (128, 768, 2048), (3, 48, 80), (2, 17, 33), (5, 3, 64), (1, 4096, 16)):
-                w = torch.randn(*shp, device = "cuda").to(dt)
-                reset()
-                o = mwt.transpose_expert_bank(w)
-                if not (torch.equal(o, w.transpose(-2, -1).contiguous()) and o.is_contiguous()
-                        and stats["triton"] == 1):
-                    bad.append([str(dt), shp, dict(stats)])
-        rec("kernel_bitwise_dtypes_shapes", not bad, bad = bad)
+        if "kernel" in parts:
+            os.environ["UNSLOTH_MOE_TRITON_TRANSPOSE"] = "1"
+            bad = []
+            for dt in (torch.bfloat16, torch.float16, torch.float32):
+                for shp in ((128, 2048, 1536), (128, 768, 2048), (3, 48, 80), (2, 17, 33), (5, 3, 64), (1, 4096, 16)):
+                    w = torch.randn(*shp, device = "cuda").to(dt)
+                    reset()
+                    o = mwt.transpose_expert_bank(w)
+                    if not (torch.equal(o, w.transpose(-2, -1).contiguous()) and o.is_contiguous()
+                            and stats["triton"] == 1):
+                        bad.append([str(dt), shp, dict(stats)])
+            rec("kernel_bitwise_dtypes_shapes", not bad, bad = bad)
 
         # 2. int64 offsets: one bank of > 2**31 elements
-        if args.big:
-            E, R, C = 2, 32768, 33000
-            w = torch.empty(E, R, C, device = "cuda", dtype = torch.bfloat16)
-            w.normal_()
-            reset()
-            o = mwt.transpose_expert_bank(w)
-            ok = stats["triton"] == 1
-            # compare the last expert's tail (offsets past 2**31) and the whole tensor
-            ok = ok and torch.equal(o[-1, -64:, -64:], w[-1, -64:, -64:].transpose(-2, -1))
-            ok = ok and bool((o == w.transpose(-2, -1)).all())
-            rec("int64_offsets", ok, numel = E * R * C, over_2_31 = E * R * C > 2 ** 31)
-            del w, o
-            torch.cuda.empty_cache()
+        if "int64" in parts and args.big:
+            if args.big:
+                E, R, C = 2, 32768, 33000
+                w = torch.empty(E, R, C, device = "cuda", dtype = torch.bfloat16)
+                w.normal_()
+                reset()
+                o = mwt.transpose_expert_bank(w)
+                ok = stats["triton"] == 1
+                # compare the last expert's tail (offsets past 2**31) and the whole tensor
+                ok = ok and torch.equal(o[-1, -64:, -64:], w[-1, -64:, -64:].transpose(-2, -1))
+                ok = ok and bool((o == w.transpose(-2, -1)).all())
+                rec("int64_offsets", ok, numel = E * R * C, over_2_31 = E * R * C > 2 ** 31)
+                del w, o
+                torch.cuda.empty_cache()
 
         # 3. operand device: bank on the last GPU while the current device is 0
-        nd = torch.cuda.device_count()
-        if nd >= 2:
-            torch.cuda.set_device(0)
-            w = torch.randn(4, 64, 96, device = f"cuda:{nd - 1}", dtype = torch.bfloat16)
-            reset()
-            o = mwt.transpose_expert_bank(w)
-            rec("operand_device", o.device == w.device and torch.equal(o, w.transpose(-2, -1).contiguous())
-                and stats["triton"] == 1, device = str(o.device))
-        else:
-            res["checks"]["operand_device"] = {"ok": None, "skipped": "one GPU visible"}
+        if "device" in parts:
+            nd = torch.cuda.device_count()
+            if nd >= 2:
+                torch.cuda.set_device(0)
+                w = torch.randn(4, 64, 96, device = f"cuda:{nd - 1}", dtype = torch.bfloat16)
+                reset()
+                o = mwt.transpose_expert_bank(w)
+                rec("operand_device", o.device == w.device and torch.equal(o, w.transpose(-2, -1).contiguous())
+                    and stats["triton"] == 1, device = str(o.device))
+            else:
+                res["checks"]["operand_device"] = {"ok": None, "skipped": "one GPU visible"}
 
         # 4. compile: traced call takes the ATen copy, no graph break, same values
-        torch._dynamo.reset()
-        from torch._dynamo.utils import counters
-        counters.clear()
-        w = torch.randn(4, 64, 96, device = "cuda", dtype = torch.bfloat16)
-        f = torch.compile(lambda t: mwt.transpose_expert_bank(t) * 1, fullgraph = True)
-        rec("compile_fullgraph", torch.equal(f(w), w.transpose(-2, -1).contiguous()),
-            graph_breaks = sum(counters["graph_break"].values()))
+        if "compile" in parts:
+            torch._dynamo.reset()
+            from torch._dynamo.utils import counters
+            counters.clear()
+            w = torch.randn(4, 64, 96, device = "cuda", dtype = torch.bfloat16)
+            f = torch.compile(lambda t: mwt.transpose_expert_bank(t) * 1, fullgraph = True)
+            rec("compile_fullgraph", torch.equal(f(w), w.transpose(-2, -1).contiguous()),
+                graph_breaks = sum(counters["graph_break"].values()))
 
         # 5. MoE oracle through forward_triton_grouped_gemm
         def build(H, I, E):
@@ -115,7 +124,7 @@ def main():
             return out
 
         moe_rows = []
-        for (H, I, E, K, T) in ((512, 256, 16, 4, 512), (2048, 768, 128, 8, 1024)):
+        for (H, I, E, K, T) in ([DIMS[d] for d in args.dims.split(",")] if "moe" in parts else []):
             g = torch.Generator(device = "cuda").manual_seed(0)
             gu0 = torch.randn(E, H, 2 * I, device = "cuda", generator = g).mul_(0.02).bfloat16()
             dn0 = torch.randn(E, I, H, device = "cuda", generator = g).mul_(0.02).bfloat16()
@@ -131,7 +140,7 @@ def main():
             B_dn = (torch.randn(E, r, H, device = "cuda", generator = g) * 0.05).bfloat16()
             for mode in ("frozen", "full", "lora"):
                 arms = {}
-                for arm in ("0", "1"):
+                for arm in arm_list:
                     os.environ["UNSLOTH_MOE_TRITON_TRANSPOSE"] = arm
                     ex = build(H, I, E)
                     ex.num_experts = E
@@ -181,32 +190,33 @@ def main():
                 if mode == "lora":
                     for n, t in lr.items():
                         ref["d" + n] = t.grad
-                row = {"H": H, "I": I, "E": E, "K": K, "T": T, "mode": mode,
-                       "stats_off": arms["0"]["stats"], "stats_on": arms["1"]["stats"], "tensors": {}}
-                if mode == "full":
+                row = {"H": H, "I": I, "E": E, "K": K, "T": T, "mode": mode, "tensors": {}}
+                if mode == "full" and len(arm_list) == 2:
                     row["grad_strides_equal"] = arms["0"]["strides"] == arms["1"]["strides"]
                 allbit = True
                 for key, rt in ref.items():
-                    a0, a1 = arms["0"][key], arms["1"][key]
-                    bit = torch.equal(a0, a1)
-                    allbit &= bit
-                    scale = rt.abs().max().item()
-                    e0 = (a0.double() - rt).abs().max().item()
-                    e1 = (a1.double() - rt).abs().max().item()
-                    rel0 = ((a0.double() - rt).norm() / rt.norm()).item()
-                    rel1 = ((a1.double() - rt).norm() / rt.norm()).item()
-                    neg = a1.double() * (1 + 2 ** -7)
-                    neg_ok = not torch.equal(neg.to(a1.dtype), a0)
-                    row["tensors"][key] = {"bitwise_equal": bit, "max_abs_off": e0, "max_abs_on": e1,
-                                           "rel_l2_off": rel0, "rel_l2_on": rel1, "ref_absmax": scale,
-                                           "neg_control_differs": neg_ok}
-                expect_on = 2 if True else 0
-                engaged = row["stats_on"]["triton"] == expect_on and row["stats_off"]["triton"] == 0
-                row["engaged"] = engaged
+                    row["tensors"][key] = t = {"ref_absmax": rt.abs().max().item()}
+                    for arm in arm_list:
+                        a = arms[arm][key]
+                        t[f"max_abs_{arm}"] = (a.double() - rt).abs().max().item()
+                        t[f"rel_l2_{arm}"] = ((a.double() - rt).norm() / rt.norm()).item()
+                    if len(arm_list) == 2:
+                        a0, a1 = arms["0"][key], arms["1"][key]
+                        t["bitwise_equal"] = bit = torch.equal(a0, a1)
+                        t["neg_control_differs"] = not torch.equal((a1.double() * (1 + 2 ** -7)).to(a1.dtype), a0)
+                        allbit &= bit and t["neg_control_differs"]
+                ok_eng = True
+                if "0" in arms:
+                    row["stats_off"] = arms["0"]["stats"]
+                    ok_eng &= row["stats_off"]["triton"] == 0
+                if "1" in arms:
+                    row["stats_on"] = arms["1"]["stats"]
+                    ok_eng &= row["stats_on"]["triton"] == 2
+                row["engaged"] = ok_eng
                 row["all_bitwise"] = allbit
                 moe_rows.append(row)
-                rec(f"moe_{H}_{mode}", allbit and engaged and row.get("grad_strides_equal", True)
-                    and all(v["rel_l2_on"] < 2e-2 for v in row["tensors"].values()))
+                rec(f"moe_{H}_{mode}_arms{''.join(arm_list)}", allbit and ok_eng and row.get("grad_strides_equal", True)
+                    and all(v[f"rel_l2_{a}"] < 2e-2 for v in row["tensors"].values() for a in arm_list))
         res["moe"] = moe_rows
         res["verdict"] = "PASS" if not res["fail"] else "FAIL"
     except Exception as e:  # noqa: BLE001

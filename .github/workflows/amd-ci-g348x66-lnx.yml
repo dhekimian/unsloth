@@ -96,7 +96,7 @@ jobs:
             --probe amd_ci/probes/g348_probe.py \
             --criteria amd_ci/criteria/g348_x66.py \
             --out-dir "$AMD_CI_WORK/out/gpu" \
-            --python "$AMD_CI_PY" -- --venv $AMD_CI_WORK/g348venv --unsloth-sha 78f9f550ff0e787ddad60b026a6bdba8e093dd70
+            --python "$AMD_CI_PY" -- --venv $AMD_CI_WORK/g348venv --unsloth-sha 78f9f550ff0e787ddad60b026a6bdba8e093dd70 --arms A1,B1
           cat "$AMD_CI_WORK/out/gpu/VERDICT.md" >> "$GITHUB_STEP_SUMMARY"
           # A finding keeps the job green; a NON-result (VOID / INCONCLUSIVE) does not.
           python3 "$GITHUB_WORKSPACE/amd_ci/lib/announce.py" "$AMD_CI_WORK/out/gpu"
