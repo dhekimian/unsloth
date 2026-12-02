@@ -1,0 +1,24 @@
+diff --git a/unsloth/kernels/moe/grouped_gemm/interface.py b/unsloth/kernels/moe/grouped_gemm/interface.py
+index fb0cd9cf22..21b3ccb046 100644
+--- a/unsloth/kernels/moe/grouped_gemm/interface.py
++++ b/unsloth/kernels/moe/grouped_gemm/interface.py
+@@ -587,8 +587,17 @@ def _grouped_gemm_dX_impl(
+ def _use_per_expert_dW_kernel():
+     """Per-expert dW grid (one program per (expert, n, k) tile); UNSLOTH_MOE_DW_KERNEL=legacy restores the
+     kernel that walks every expert inside each (n, k) program. Measured faster on every shape, dtype and GPU
+-    tried (A100, L4, RTX PRO 6000, B200), so there is no shape routing."""
+-    return os.environ.get("UNSLOTH_MOE_DW_KERNEL", "").strip().lower() != "legacy"
++    tried (A100, L4, RTX PRO 6000, B200), so there is no shape routing.
++
++    ROCm defaults to the legacy kernel (UNSLOTH_MOE_DW_KERNEL=per_expert opts back in): on gfx1151 the per-expert
++    kernel faulted (illegal memory access, num_stages 2-5) or gave wrong dW (num_stages 1, 128-row tiles) on some
++    routings while autotuning 16 experts at hidden 512; the legacy kernel was exact on every one."""
++    choice = os.environ.get("UNSLOTH_MOE_DW_KERNEL", "").strip().lower()
++    if choice == "legacy":
++        return False
++    if choice in ("per_expert", "per-expert"):
++        return True
++    return not is_rocm_torch(torch)
+ 
+ 
+ _PER_EXPERT_DW_FITS = {}
