@@ -1,0 +1,297 @@
+diff --git a/tests/test_moe_rocm_dw_warps_cap.py b/tests/test_moe_rocm_dw_warps_cap.py
+new file mode 100644
+index 0000000000..0f8e04935d
+--- /dev/null
++++ b/tests/test_moe_rocm_dw_warps_cap.py
+@@ -0,0 +1,191 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
++
++"""ROCm MoE dW kernels run at most 4 warps: the autotune space drops the 8-warp dW configs and the dW launcher caps a
++cached, fallback or caller-supplied 8-warp config. On gfx1151 (Triton 3.6) 8-warp dW tiles returned wrong gradients
++and then faulted. NVIDIA keeps every config. ROCm is simulated, so this runs on CPU."""
++
++import contextlib
++import importlib
++import sys
++import types
++from pathlib import Path
++
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++torch = pytest.importorskip("torch")
++triton = pytest.importorskip("triton")
++pytest.importorskip("pandas")  # grouped_gemm kernels/tuning.py imports it
++
++BF16, F32 = torch.bfloat16, torch.float32
++
++
++@pytest.fixture
++def gg(monkeypatch):
++    stubs = {
++        "unsloth": ROOT / "unsloth",
++        "unsloth.kernels": ROOT / "unsloth" / "kernels",
++        "unsloth.kernels.moe": ROOT / "unsloth" / "kernels" / "moe",
++    }
++    for name, path in stubs.items():
++        pkg = types.ModuleType(name)
++        pkg.__path__ = [str(path)]
++        monkeypatch.setitem(sys.modules, name, pkg)
++    sys.modules["unsloth"].DEVICE_TYPE = "cuda"
++    device_type = types.ModuleType("unsloth.device_type")
++    device_type.cuda_visible_capabilities = lambda: ()
++    monkeypatch.setitem(sys.modules, device_type.__name__, device_type)
++    utils = types.ModuleType("unsloth.kernels.utils")
++    utils.torch_gpu_device = lambda device: contextlib.nullcontext()
++    monkeypatch.setitem(sys.modules, utils.__name__, utils)
++    for name in list(sys.modules):
++        if name.startswith("unsloth.kernels.moe."):
++            monkeypatch.delitem(sys.modules, name)
++    try:
++        module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
++    except Exception as e:  # pragma: no cover - depends on the installed Triton
++        pytest.skip(f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
++    yield module
++    for name in list(sys.modules):
++        if name.startswith("unsloth.kernels.moe."):
++            sys.modules.pop(name, None)
++
++
++class _Props:
++    def get_device_properties(self, index):
++        return {
++            "multiprocessor_count": 40,
++            "max_num_regs": 65536,
++            "max_shared_mem": 65536,
++            "warpSize": 32,
++        }
++
++
++def _platform(monkeypatch, rocm):
++    monkeypatch.setattr(torch.version, "hip", "7.13.0" if rocm else None)
++    if not rocm:
++        monkeypatch.setattr(torch, "__version__", "2.11.0+cu130")
++    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
++    driver = types.SimpleNamespace(active = types.SimpleNamespace(utils = _Props()))
++    monkeypatch.setattr(triton.runtime, "driver", driver)
++
++
++def _prune_kwargs(dtype, gemm = "gate_up"):
++    return dict(
++        x_ptr = torch.empty(1, 1, dtype = dtype),
++        NUM_TOKENS = 4096,
++        NUM_EXPERTS = 16,
++        PERMUTE_X = gemm == "gate_up",
++        PERMUTE_Y = gemm == "down",
++    )
++
++
++def _tiles(configs, ordered = False):
++    out = [
++        (c.kwargs["BLOCK_SIZE_M"], c.kwargs["BLOCK_SIZE_N"], c.kwargs["BLOCK_SIZE_K"], c.num_stages)
++        for c in configs
++    ]
++    return out if ordered else set(out)
++
++
++def _modules():
++    at = importlib.import_module("unsloth.kernels.moe.grouped_gemm.kernels.autotuning")
++    kb = importlib.import_module("unsloth.kernels.moe.grouped_gemm.kernels.backward")
++    return at, kb
++
++
++@pytest.mark.parametrize("dtype", [BF16, F32])
++@pytest.mark.parametrize("gemm", ["gate_up", "down"])
++def test_rocm_dw_autotune_space_has_no_8_warp_config(gg, monkeypatch, dtype, gemm):
++    _platform(monkeypatch, rocm = True)
++    at, kb = _modules()
++    for prune in (at.prune_kernel_configs_backward_dW, kb._prune_dW_per_expert_configs):
++        pruned = prune(at.get_dW_kernel_configs(), None, **_prune_kwargs(dtype, gemm))
++        assert pruned, prune.__name__
++        assert {c.num_warps for c in pruned} == {4}, prune.__name__
++    # Only the warps axis shrinks: every tile the shared memory prune keeps is still there.
++    kw = _prune_kwargs(dtype, gemm)
++    kept = [c for c in at.get_dW_kernel_configs() if not at.common_prune_criteria(c, kw, dtype)]
++    pruned = at.prune_kernel_configs_backward_dW(at.get_dW_kernel_configs(), None, **kw)
++    assert _tiles(pruned) == _tiles(kept)
++    assert len(pruned) == len(kept) // 2
++
++
++def test_rocm_fwd_and_dx_spaces_keep_8_warps(gg, monkeypatch):
++    _platform(monkeypatch, rocm = True)
++    at, _ = _modules()
++    kw = _prune_kwargs(BF16)
++    kw["w_ptr"] = kw["x_ptr"]
++    assert 8 in {c.num_warps for c in at.prune_kernel_configs_fwd(at.get_forward_configs(), None, **kw)}
++    assert 8 in {c.num_warps for c in at.prune_dX_configs(at.get_dX_kernel_configs(), None, **kw)}
++
++
++@pytest.mark.parametrize("dtype", [BF16, F32])
++def test_nvidia_dw_autotune_space_unchanged(gg, monkeypatch, dtype):
++    _platform(monkeypatch, rocm = False)
++    at, kb = _modules()
++    kw = _prune_kwargs(dtype)
++    pruned = at.prune_kernel_configs_backward_dW(at.get_dW_kernel_configs(), None, **kw)
++    kept = [c for c in at.get_dW_kernel_configs() if not at.common_prune_criteria(c, kw, dtype)]
++    assert [(t, c.num_warps) for t, c in zip(_tiles(pruned, ordered = True), pruned)] == [
++        (t, c.num_warps) for t, c in zip(_tiles(kept, ordered = True), kept)
++    ]
++    assert {c.num_warps for c in pruned} == {4, 8}
++    assert {c.num_warps for c in kb._prune_dW_per_expert_configs(at.get_dW_kernel_configs(), None, **kw)} == {4, 8}
++
++
++def test_rocm_all_8_warp_caller_list_runs_at_4(gg, monkeypatch):
++    # A caller that reassigns kernel.configs to 8-warp tiles only still gets those tiles, at the cap.
++    _platform(monkeypatch, rocm = True)
++    at, _ = _modules()
++    only8 = at.get_dW_kernel_configs(BLOCK_M = [64], BLOCK_N = [128], BLOCK_K = [64], num_warps = [8], num_stages = [3])
++    pruned = at.prune_kernel_configs_backward_dW(only8, None, **_prune_kwargs(BF16))
++    assert [(c.kwargs["BLOCK_SIZE_N"], c.num_warps, c.num_stages) for c in pruned] == [(128, 4, 3)]
++
++
++class _Recorder:
++    """Stands in for a dW kernel: records the launch kwargs."""
++
++    def __init__(self):
++        self.calls = []
++
++    def __getitem__(self, grid):
++        def launch(**kwargs):
++            self.calls.append(kwargs)
++            return types.SimpleNamespace()
++
++        return launch
++
++
++@pytest.mark.parametrize("rocm", [True, False], ids = ["rocm", "nvidia"])
++@pytest.mark.parametrize("kernel", ["per_expert", "legacy"])
++@pytest.mark.parametrize("dtype", [BF16, F32])
++def test_dw_launcher_caps_warps_on_rocm(gg, monkeypatch, rocm, kernel, dtype):
++    _platform(monkeypatch, rocm)
++    if kernel == "legacy":
++        monkeypatch.setenv("UNSLOTH_MOE_DW_KERNEL", "legacy")
++    else:
++        monkeypatch.delenv("UNSLOTH_MOE_DW_KERNEL", raising = False)
++    rec = _Recorder()
++    monkeypatch.setattr(gg, "_grouped_gemm_dW_per_expert_kernel", rec)
++    monkeypatch.setattr(gg, "_grouped_gemm_dW_kernel", rec)
++    monkeypatch.setattr(gg, "_num_sms", lambda device: 40)
++    monkeypatch.setattr(gg, "_device_index", lambda device: 0)
++    monkeypatch.setattr(gg, "_per_expert_dW_stages", lambda device, act, M, N, K, stages, pipelined = False: stages)
++    E, N, K, T = 4, 128, 64, 32
++    X = torch.randn(T, K, dtype = dtype)
++    dY = torch.randn(T, N, dtype = dtype)
++    m_sizes = torch.full((E,), T // E, dtype = torch.int32)
++    for warps in (8, 4, 2):
++        rec.calls.clear()
++        gg._grouped_gemm_dW_impl(
++            X, dY, m_sizes, None, 1,
++            BLOCK_SIZE_M = 64, BLOCK_SIZE_N = 128, BLOCK_SIZE_K = 64, num_warps = warps, num_stages = 3,
++        )  # fmt: skip
++        assert len(rec.calls) == 1
++        want = min(warps, 4) if rocm else warps
++        assert rec.calls[0]["num_warps"] == want, (rocm, kernel, warps)
++        # Only the warps change: the tile is the one asked for.
++        assert (rec.calls[0]["BLOCK_SIZE_M"], rec.calls[0]["BLOCK_SIZE_N"], rec.calls[0]["BLOCK_SIZE_K"]) == (64, 128, 64)
+diff --git a/unsloth/kernels/moe/grouped_gemm/interface.py b/unsloth/kernels/moe/grouped_gemm/interface.py
+index fb0cd9cf22..e32f441640 100644
+--- a/unsloth/kernels/moe/grouped_gemm/interface.py
++++ b/unsloth/kernels/moe/grouped_gemm/interface.py
+@@ -40,6 +40,7 @@ try:
+ except ImportError:  # older Triton
+     from triton.runtime import OutOfResources
+ 
++from .kernels.autotuning import rocm_dw_max_warps
+ from .kernels.backward import (
+     _autotuned_grouped_gemm_dW_kernel,
+     _autotuned_grouped_gemm_dW_per_expert_kernel,
+@@ -711,6 +712,21 @@ def _fit_dW_tiles_to_card(
+     return fitted
+ 
+ 
++_DW_WARPS_CAPPED = set()
++
++
++def _cap_dW_warps(num_warps):
++    """ROCm: a dW tile asked for at more than ROCM_DW_MAX_WARPS warps (a cached, fallback or caller config) runs at
++    the cap; see kernels/autotuning.py. Elsewhere unchanged."""
++    max_warps = rocm_dw_max_warps()
++    if max_warps is None or num_warps <= max_warps:
++        return num_warps
++    if num_warps not in _DW_WARPS_CAPPED:
++        _DW_WARPS_CAPPED.add(num_warps)
++        logger.info(f"Unsloth: MoE dW kernel runs {max_warps} warps instead of {num_warps} on ROCm.")
++    return max_warps
++
++
+ def _launch_grouped_gemm_dW(
+     X: torch.Tensor,
+     dY: torch.Tensor,
+@@ -789,6 +805,7 @@ def _launch_grouped_gemm_dW(
+     assert M_grad == total_tokens, f"dY M ({M_grad}) != total_tokens ({total_tokens})"
+     per_expert = _use_per_expert_dW_kernel()
+     if not autotune:
++        num_warps = _cap_dW_warps(num_warps)
+         BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages = _fit_tiles_to_operand_device(
+             "dW", X, X.dtype, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages
+         )
+diff --git a/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py b/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py
+index 3ff335338d..8fe939056a 100644
+--- a/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py
++++ b/unsloth/kernels/moe/grouped_gemm/kernels/autotuning.py
+@@ -394,8 +394,21 @@ def prune_dX_configs(configs: List[triton.Config], args, **kwargs):
+     return pruned_configs
+ 
+ 
++# ROCm dW kernels run at most this many warps: on gfx1151 (Triton 3.6) 8-warp dW tiles returned wrong
++# gradients and then faulted (hipErrorIllegalAddress), while the same tiles at 4 warps were exact and faster.
++ROCM_DW_MAX_WARPS = 4
++
++
++def rocm_dw_max_warps():
++    """The dW warp cap on a ROCm torch build, else None."""
++    from ..interface import is_rocm_torch
++
++    return ROCM_DW_MAX_WARPS if is_rocm_torch(torch) else None
++
++
+ def prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwargs):
+     dtype = kwargs["x_ptr"].dtype
++    max_warps = rocm_dw_max_warps()
+ 
+     pruned_configs = []
+     logger.debug(f"Pruning configs: {len(configs)}")
+@@ -403,11 +416,31 @@ def prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwarg
+     for config in configs:
+         if common_prune_criteria(config, kwargs, dtype):
+             continue
++        if max_warps is not None and config.num_warps > max_warps:
++            continue
+         if config.kwargs["USE_TMA_LOAD_dY"] and kwargs["PERMUTE_Y"]:
+             config.kwargs["USE_TMA_LOAD_dY"] = False
+         if config.kwargs["USE_TMA_LOAD_X"] and kwargs["PERMUTE_X"]:
+             config.kwargs["USE_TMA_LOAD_X"] = False
+         pruned_configs.append(config)
+ 
++    if not pruned_configs and max_warps is not None:
++        # Every config asked for more warps (a caller-supplied list): run the same tiles at the cap.
++        seen = set()
++        for config in configs:
++            if common_prune_criteria(config, kwargs, dtype):
++                continue
++            key = (tuple(sorted(config.kwargs.items())), config.num_stages)
++            if key not in seen:
++                seen.add(key)
++                pruned_configs.append(
++                    triton.Config(
++                        dict(config.kwargs),
++                        num_warps = min(config.num_warps, max_warps),
++                        num_stages = config.num_stages,
++                        num_ctas = config.num_ctas,
++                    )
++                )
++
+     logger.debug(f"Pruned configs: {len(pruned_configs)}")
+     return pruned_configs
