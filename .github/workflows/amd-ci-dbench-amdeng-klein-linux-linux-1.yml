@@ -21,10 +21,10 @@ env:
 
 jobs:
 
-  t0_trial:
-    name: "Trial (trial__amd-gfx1151-linux-1) (gfx1151, exclusive GPU)"
+  m1_cells:
+    name: "amd:gfx1151-linux 22 cells (trial first) (gfx1151, exclusive GPU)"
     runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
-    timeout-minutes: 360
+    timeout-minutes: 600
     # The shared GPU group: one GPU measurement at a time across all branches.
     concurrency:
       group: amd-ci-gfx1151-gpu
@@ -50,7 +50,7 @@ jobs:
 
       - name: Preamble
         run: |
-          source amd_ci/lib/preamble.sh "dbench-t0_trial"
+          source amd_ci/lib/preamble.sh "dbench-m1_cells"
 
       - name: Hardware gate
         run: |
@@ -181,11 +181,11 @@ jobs:
         timeout-minutes: 35
         run: |
           set -euo pipefail
-          "$AMD_CI_PY" "$GITHUB_WORKSPACE/diffusion_bench/amd/preflight_free.py" --min-free-gib 20 \
+          "$AMD_CI_PY" "$GITHUB_WORKSPACE/diffusion_bench/amd/preflight_free.py" --min-free-gib 50 \
             --timeout-s 1800 --out "$AMD_CI_WORK/out/preflight.json"
 
-      - name: "Differential (Trial (trial__amd-gfx1151-linux-1))"
-        timeout-minutes: 165
+      - name: "Differential (amd:gfx1151-linux 22 cells (trial first))"
+        timeout-minutes: 475
         run: |
           set +e
           # harness invariants (gen_workflow.py): AOTriton opt-in on, CI unset, both asserted
@@ -201,7 +201,7 @@ jobs:
             --probe diffusion_bench/amd/diffusion_probe.py \
             --criteria diffusion_bench/amd/criteria_no_regression.py \
             --out-dir "$AMD_CI_WORK/out/gpu" \
-            --python "$AMD_CI_PY" -- --spec diffusion_bench/specs/plan_amd-gfx1151-linux-1.json --budget-min 60 --cell-timeout 2400 --only trial__amd-gfx1151-linux-1 --state-only head=trial__amd-gfx1151-linux-1
+            --python "$AMD_CI_PY" -- --spec diffusion_bench/specs/plan_amd-gfx1151-linux-1.json --budget-min 215.07 --cell-timeout 3600 --only trial__amd-gfx1151-linux-1 --only flux-3-klein_amd-gfx1151-linux_c4__s_bf16_auto__k1p0 --only flux-3-klein_amd-gfx1151-linux_c4__s_bf16_autoforce__k1p1 --only flux-3-klein_amd-gfx1151-linux_c4__s_fp8_auto__k1p2 --only flux-3-klein_amd-gfx1151-linux_c4__s_fp8_autoforce__k1p3 --only flux-3-klein_amd-gfx1151-linux_c4__s_int8_auto__k1p4 --only flux-3-klein_amd-gfx1151-linux_c4__s_int8_autoforce__k1p5 --only flux-3-klein_amd-gfx1151-linux_c4__c_bf16__k1p6 --only flux-3-klein_amd-gfx1151-linux_c4__c_fp8__k1p7 --only flux-3-klein_amd-gfx1151-linux_c4__c_int8__k1p8 --only flux-3-klein_amd-gfx1151-linux_c1__s_bf16_auto__k1p0 --only flux-3-klein_amd-gfx1151-linux_c1__s_fp8_auto__k1p1 --only flux-3-klein_amd-gfx1151-linux_c1__s_int8_auto__k1p2 --only flux-3-klein_amd-gfx1151-linux_c1__c_bf16__k1p3 --only flux-3-klein_amd-gfx1151-linux_c1__c_fp8__k1p4 --only flux-3-klein_amd-gfx1151-linux_c1__c_int8__k1p5 --only flux-3-klein_amd-gfx1151-linux_c1__c_int8__k1p6 --only flux-3-klein_amd-gfx1151-linux_c1__c_fp8__k1p7 --only flux-3-klein_amd-gfx1151-linux_c1__c_bf16__k1p8 --only flux-3-klein_amd-gfx1151-linux_c1__s_int8_auto__k1p9 --only flux-3-klein_amd-gfx1151-linux_c1__s_fp8_auto__k1p10 --only flux-3-klein_amd-gfx1151-linux_c1__s_bf16_auto__k1p11 --state-only head=flux-3-klein_amd-gfx1151-linux_c4__s_bf16_auto__k1p0
           cat "$AMD_CI_WORK/out/gpu/VERDICT.md" >> "$GITHUB_STEP_SUMMARY"
           python3 "$GITHUB_WORKSPACE/amd_ci/lib/announce.py" "$AMD_CI_WORK/out/gpu"
 
@@ -230,7 +230,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: dbench-t0_trial
+          name: dbench-m1_cells
           path: |
             ${{ env.AMD_CI_WORK }}/out
             ${{ env.AMD_CI_WORK }}/dbench/states/*/runs/**/record.json
@@ -247,7 +247,8 @@ jobs:
 
   m1_cells:
     name: "amd:gfx1151-linux 21 cells (gfx1151, exclusive GPU)"
-    needs: [t0_trial]
+    needs: [m1_cells]
+    if: ${{ always() }}
     runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
     timeout-minutes: 600
     # The shared GPU group: one GPU measurement at a time across all branches.

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -247,6 +248,14 @@ def plan_linux(args, plan: dict, vm: dict) -> int:
                rest[0] if rest else None)
     budget = max(60.0, float(vm.get("est_min") or 0) * 1.3)
     jobs = []
+    if trial and os.environ.get("DBENCH_AMD_SINGLE_JOB") == "1":
+        # one GPU job (trial cell first, then the rest): two group-joining jobs per run let the host queue push the
+        # next exclusive run while this run's second job was still to arrive, and GitHub then cancelled one of them
+        # ("a higher priority waiting request", amdeng klein run 47115262593)
+        jobs.append({"id": "m1_cells", "title": f"{vm['target']} {len(tags)} cells (trial first)", "spec": spec_rel,
+                     "only": trial + rest, "head_only": [ref] if ref else [], "criteria": "no_regression",
+                     "preflight_gib": 50, "budget_min": budget + 15, "cell_timeout": args.cell_timeout})
+        trial = []
     if trial:
         jobs.append({"id": "t0_trial", "title": f"Trial ({trial[0]})", "spec": spec_rel, "only": trial,
                      "head_only": trial, "criteria": "no_regression", "preflight_gib": 20, "budget_min": 60,
