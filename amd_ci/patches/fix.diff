@@ -1,0 +1,94 @@
+diff --git a/tests/test_gguf_kernels.py b/tests/test_gguf_kernels.py
+index 73f4ee861..ad98c1e3d 100644
+--- a/tests/test_gguf_kernels.py
++++ b/tests/test_gguf_kernels.py
+@@ -159,6 +159,29 @@ def test_fused_linear_vs_fp64(ggml_type, M):
+     assert ok_b
+ 
+ 
++@cuda
++@pytest.mark.parametrize("ggml_type", QUANT_TYPES, ids = _id)
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32], ids = str)
++def test_gemv_vs_fp64_every_dtype(ggml_type, dtype):
++    """One row of x (the fused GEMV) in every activation dtype, not just the compute dtype: gfx1151 decoded the split
++    GEMV layout wrongly for Q8_0 in float16 while bfloat16 matched."""
++    if not gguf_ops._fused_ok(torch.empty(1, device = "cuda", dtype = dtype), ggml_type):
++        pytest.skip("fused GGUF kernels are off for this dtype on this device")
++    small = GGML_BLOCK[ggml_type][0] < 256
++    for N, blocks in ((16, 8 if small else 1), (72, 4 if small else 2)):
++        K = _row_length(ggml_type, blocks)
++        packed = random_packed(ggml_type, N, K, seed = N, special = False).cuda()
++        w32 = dequantize_reference(packed, ggml_type, (N, K))
++        g = torch.Generator(device = "cuda").manual_seed(N)
++        x = torch.randn(1, K, device = "cuda", dtype = dtype, generator = g)
++        got = gguf_linear(x, packed, ggml_type, (N, K))
++        ref = x.double() @ w32.double().t()
++        e_got = (got.double() - ref).abs().max().item()
++        e_stock = (torch.nn.functional.linear(x, w32.to(dtype)).double() - ref).abs().max().item()
++        # the dequantize + matmul error plus two output ulps (float32: both are summation order only)
++        assert e_got <= e_stock + 2 * torch.finfo(dtype).eps * ref.abs().max().item(), (N, K, e_got, e_stock)
++
++
+ @cuda
+ def test_linear_autograd_and_3d_input():
+     dtype = _half()
+diff --git a/tests/test_gguf_kernels_rocm_routes.py b/tests/test_gguf_kernels_rocm_routes.py
+index da7d9a283..5d61ecb55 100644
+--- a/tests/test_gguf_kernels_rocm_routes.py
++++ b/tests/test_gguf_kernels_rocm_routes.py
+@@ -15,8 +15,9 @@
+ # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ 
+ 
+-"""CPU checks of the GEMV layout ROCm takes: the one-row Q4_1 GEMV uses the flat layout there (gfx1151 Linux and
+-Windows decode its split layout wrongly). NVIDIA keeps the layout it had for every format."""
++"""CPU checks of the GEMV layout ROCm takes: the one-row GEMV uses the flat layout there for every format (gfx1151
++Linux and Windows decode the split layout wrongly for Q4_1 in bfloat16 and Q8_0 in float16). NVIDIA keeps the layout
++it had for every format."""
+ 
+ import pytest
+ 
+@@ -32,10 +33,9 @@ def rocm(request, monkeypatch):
+     return request.param
+ 
+ 
+-def test_q4_1_gemv_layout(rocm):
+-    assert O._gemv_split(T.Q4_1) is (not rocm)
+-    for t in (T.Q4_0, T.Q5_0, T.Q5_1, T.Q8_0, T.Q4_K, T.Q6_K, T.IQ4_XS):
+-        assert O._gemv_split(t) is True, t
++def test_gemv_layout(rocm):
++    for t in GGML_BLOCK:
++        assert O._gemv_split(t) is (not rocm), t
+ 
+ 
+ def test_cuda_layout_unchanged_for_every_format(monkeypatch):
+diff --git a/unsloth_zoo/gguf_kernels/ops.py b/unsloth_zoo/gguf_kernels/ops.py
+index 3ddc008ee..209961948 100644
+--- a/unsloth_zoo/gguf_kernels/ops.py
++++ b/unsloth_zoo/gguf_kernels/ops.py
+@@ -59,9 +59,9 @@ _PASSTHROUGH = {T.F32: torch.float32, T.F16: torch.float16, T.BF16: torch.bfloat
+ _SPLIT_MM = frozenset((T.IQ2_XXS, T.IQ3_XXS, T.IQ4_XS, T.Q3_K, T.Q6_K))
+ # The GEMV and dequantize kernels index group fields per group for every format.
+ _NO_SPLIT_GEMV = frozenset()
+-# ROCm (gfx1151, Triton 3.6): the split-group GEMV gets Q4_1 wrong for one row of x (about 700x the error of
+-# dequantize + matmul) while its flat layout and every other format match, so Q4_1 takes the flat GEMV there.
+-_ROCM_FLAT_GEMV = frozenset((T.Q4_1,))
++# ROCm (gfx1151, Triton 3.6): the split-group GEMV decodes one row of x wrongly for some formats and activation dtypes
++# (Q4_1 in bfloat16, Q8_0 in float16: outputs off by up to 5x their size) while the flat layout matches the fp64
++# oracle for every format and dtype, so ROCm takes the flat GEMV for every format.
+ # Rows of x up to which the fused tile kernel beats Triton dequantize + cuBLAS (dense weights), from A100 / L4 runs
+ # at 17408 x 5120: on HBM datacenter parts (A100 / H100 / B200: sm80, sm90, sm100) dequantize + cuBLAS is cheap, so
+ # 256-value formats leave the fused path above 8 rows and the rest above 16; elsewhere (T4 / L4 / consumer cards)
+@@ -454,10 +454,8 @@ def _mm_launch_tile(x2, packed, ggml_type, out, bias, counts, M, N, K, E, R, tra
+ def _gemv_split(ggml_type):
+     if ggml_type in _NO_SPLIT_GEMV:
+         return False
+-    if ggml_type in _ROCM_FLAT_GEMV:
+-        from unsloth_zoo.rocm_build import is_rocm_torch
+-        return not is_rocm_torch(torch)
+-    return True
++    from unsloth_zoo.rocm_build import is_rocm_torch
++    return not is_rocm_torch(torch)
+ 
+ 
+ def _gemv_launch(x1, packed, ggml_type, out, bias, N, K):
