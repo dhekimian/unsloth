@@ -166,17 +166,19 @@ def run_arm(tag, mode, tree="head", steps=None, extra_env=None, flags="", timeou
     return out, r
 
 
-def run_reload(tag, out):
+def run_reload(tag, out, explicit=False):
     ad = os.path.join(out, "adapter")
     if not os.path.isdir(ad):
         return
-    rc, txt = sh(f"{PY} -u -W ignore {HERE}/reload.py --adapter {ad} --ref {out}/ref_logits.pt --out {out}/reload.json",
-                 env=env_for("u_head", "z_head", tag + "_reload"), check=False, timeout=2400)
+    key = "reload_explicit" if explicit else "reload"
+    extra = f" --gguf-file {GGUF}" if explicit else ""
+    rc, txt = sh(f"{PY} -u -W ignore {HERE}/reload.py --adapter {ad} --ref {out}/ref_logits.pt --out {out}/{key}.json{extra}",
+                 env=env_for("u_head", "z_head", tag + "_" + key), check=False, timeout=2400)
     try:
-        r = json.load(open(f"{out}/reload.json"))
+        r = json.load(open(f"{out}/{key}.json"))
     except Exception as e:
         r = {"status": "NO_RESULT", "error": repr(e), "tail": txt[-3000:]}
-    S["arms"][tag]["reload"] = r
+    S["arms"][tag][key] = r
     json.dump(S["arms"][tag], open(os.path.join(ART, f"{tag}.json"), "w"), indent=1, default=str)
     save()
 
@@ -224,6 +226,13 @@ if "studio" in PH:
     except Exception as ex:
         S["arms"]["studio"] = {"status": "NO_RESULT", "error": repr(ex), "tail": txt[-4000:]}
     save()
+if "small" in PH:
+    full_targets = args.targets
+    args.targets = "q_proj,k_proj,v_proj,o_proj,in_proj_qkv,in_proj_z,out_proj"
+    out, r = run_arm("S1_tf518_dense_attn", "dense", steps=4)
+    run_reload("S1_tf518_dense_attn", out)
+    run_reload("S1_tf518_dense_attn", out, explicit=True)
+    args.targets = full_targets
 if "core525" in PH:
     sh(f"{PY} -m pip install -q 'transformers==5.25.1' 2>&1 | tail -2", check=False)
     sh(f"{PY} -c 'import torch, transformers; print(torch.__version__, transformers.__version__)'", check=False)
@@ -233,7 +242,7 @@ if "core525" in PH:
         run_arm("B2_tf525_packed", "packed", steps=args.b_steps or None, flags="--no-export")
 if "levers" in PH:
     fl = "--no-export --no-save --no-gen"
-    run_arm("L_aa1", "packed", steps=args.lever_steps, flags=fl)
+    run_arm("L_aa1", "packed", steps=args.lever_steps, flags="--no-export --no-save --gen-repeat 3")
     run_arm("L_aa2", "packed", steps=args.lever_steps, flags=fl)
     for spec in [x for x in args.extra_levers.split(";") if x]:
         tag, kv = spec.split(":", 1)
@@ -253,7 +262,7 @@ save()
 brief = {}
 for k, r in S["arms"].items():
     brief[k] = {x: r.get(x) for x in ("status", "error", "load_s", "step_median_s", "step0_s", "losses", "trainable_params", "load_notes", "tables",
-                                      "gen", "mem", "lora_gguf", "reload", "llama_cpp", "gather_bench", "wall_s", "step_s", "events", "gpu_used_peak_mib")
+                                      "gen", "mem", "lora_gguf", "reload", "reload_explicit", "llama_cpp", "gather_bench", "wall_s", "step_s", "events", "gpu_used_peak_mib")
                 if r.get(x) is not None}
     if "lora_gguf" in brief[k]:
         brief[k]["lora_gguf"] = {x: brief[k]["lora_gguf"].get(x) for x in ("ok", "error", "files", "s")}

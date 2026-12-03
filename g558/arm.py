@@ -24,6 +24,7 @@ ap.add_argument("--no-export", action="store_true")
 ap.add_argument("--no-save", action="store_true")
 ap.add_argument("--no-gen", action="store_true")
 ap.add_argument("--optim", default="adamw_8bit")
+ap.add_argument("--gen-repeat", type=int, default=1, help="generate this many times (the first may compile)")
 args = ap.parse_args()
 os.makedirs(args.out, exist_ok=True)
 T0 = time.time()
@@ -289,14 +290,19 @@ try:
     torch.save({"ids": pids.cpu(), "logits": lg}, os.path.join(args.out, "ref_logits.pt"))
     if not args.no_gen:
         FastLanguageModel.for_inference(model)
-        t = time.time()
-        with torch.no_grad():
-            g = model.generate(input_ids=pids, max_new_tokens=64, do_sample=False)
-        dt = time.time() - t
-        new = g[0, pids.shape[1]:]
-        RES["gen"] = {"text": tok.decode(new, skip_special_tokens=True), "tokens": int(new.numel()), "s": round(dt, 2),
-                      "tok_s": round(new.numel() / dt, 2)}
-        log("GEN", RES["gen"])
+        for rep in range(max(1, args.gen_repeat)):
+            torch.cuda.synchronize(); t = time.time()
+            with torch.no_grad():
+                g = model.generate(input_ids=pids, max_new_tokens=64 if rep == 0 else 32, do_sample=False)
+            torch.cuda.synchronize(); dt = time.time() - t
+            new = g[0, pids.shape[1]:]
+            rec = {"text": tok.decode(new, skip_special_tokens=True), "tokens": int(new.numel()), "s": round(dt, 2),
+                   "tok_s": round(new.numel() / dt, 2)}
+            if rep == 0:
+                RES["gen"] = rec
+            else:
+                RES.setdefault("gen_repeats", []).append(rec)
+            log("GEN", rep, rec)
         mem("after_gen")
     dump()
 
