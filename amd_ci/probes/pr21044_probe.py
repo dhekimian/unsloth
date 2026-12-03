@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Probe for unsloth #21044 (merged QAT-LoRA: int8-int4 symmetric int4 fake quant as one Triton pass). Observes only.
+
+Per state (base = parent 9a4efafb7b, head = merge aee11056ba):
+  1. deps: torchao QAT, peft, unsloth_zoo, transformers, trl importable by --python; missing ones are pip installed
+     once per venv with torch held at its installed version (Windows also gets triton-windows)
+  2. pytest tests/test_qat_lora_fused_int4.py tests/test_qat_lora_merged.py (those present at the state), junit
+     per-test outcomes
+  3. pr21044_cell.py --leg schemes and --leg compile, each in its own process with the state's checkout first on
+     PYTHONPATH
+JSON to --out, never stdout.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TESTS = ["tests/test_qat_lora_fused_int4.py", "tests/test_qat_lora_merged.py"]
+NEED = ("torchao", "peft", "unsloth_zoo", "trl", "transformers", "datasets", "accelerate")
+PIP_SPECS = ["torchao>=0.15.0", "unsloth_zoo", "transformers", "trl", "peft", "accelerate", "datasets",
+             "sentencepiece", "protobuf", "hf_transfer", "safetensors", "typer", "rich", "pydantic", "pyyaml", "tyro",
+             "nest-asyncio", "diffusers", "bitsandbytes", "pytest"]
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--state", required = True)
+ap.add_argument("--checkout", required = True)
+ap.add_argument("--out", required = True, type = Path)
+ap.add_argument("--python", default = sys.executable)
+ap.add_argument("--timeout", type = int, default = 2400)
+a = ap.parse_args()
+ck = Path(a.checkout).resolve()
+work = Path(tempfile.mkdtemp(prefix = f"p21044_{a.state}_"))
+obs: dict = {"state": a.state, "checkout": str(ck), "os": os.name}
+
+
+def save():
+    a.out.write_text(json.dumps(obs, indent = 1, default = str), encoding = "utf-8")
+
+
+def env_for(extra = None):
+    e = dict(os.environ, PYTHONPATH = os.pathsep.join([str(ck)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])),
+             UNSLOTH_DISABLE_AUTO_UPDATES = "1", PYTHONUNBUFFERED = "1", PYTHONIOENCODING = "utf-8", PYTHONUTF8 = "1")
+    for k in ("PYTEST_ADDOPTS", "CI", "UNSLOTH_QAT_LORA_FUSED", "UNSLOTH_QAT_WEIGHT_MEMO", "UNSLOTH_COMPILE_DISABLE",
+              "TORCHDYNAMO_DISABLE"):
+        e.pop(k, None)
+    e.update(extra or {})
+    return e
+
+
+def git(*args):
+    p = subprocess.run(["git", *args], cwd = ck, capture_output = True, text = True, encoding = "utf-8", errors = "replace")
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def probe_imports():
+    code = ("import importlib, json, sys\nr = {}\n"
+            f"for n in {list(NEED)!r} + ['torch', 'triton']:\n"
+            "    try:\n        m = importlib.import_module(n); r[n] = getattr(m, '__version__', 'ok')\n"
+            "    except Exception as e:\n        r[n] = None; r[n + '_error'] = repr(e)[:300]\n"
+            "try:\n    import torchao.quantization.qat; r['torchao_qat'] = True\n"
+            "except Exception as e:\n    r['torchao_qat'] = False; r['torchao_qat_error'] = repr(e)[:300]\n"
+            "try:\n    import torch; r['hip'] = torch.version.hip; r['gpu'] = torch.cuda.is_available()\n"
+            "except Exception:\n    pass\n"
+            "open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(r))\n")
+    f = work / "imports.json"
+    p = subprocess.run([a.python, "-c", code, str(f)], cwd = work, capture_output = True, text = True, encoding = "utf-8",
+                       errors = "replace", env = env_for(), timeout = 900)
+    return json.loads(f.read_text(encoding = "utf-8")) if f.is_file() else {"error": (p.stdout + p.stderr)[-800:]}
+
+
+def deps():
+    before = probe_imports()
+    rec = {"before": before}
+    missing = [n for n in NEED if not before.get(n)] + ([] if before.get("torchao_qat") else ["torchao_qat"])
+    if not before.get("triton"):
+        missing.append("triton")
+    rec["missing"] = missing
+    if missing and before.get("torch"):
+        cons = work / "constraints.txt"
+        cons.write_text(f"torch=={before['torch']}\n", encoding = "utf-8")
+        specs = list(PIP_SPECS)
+        if os.name == "nt":
+            specs.append("triton-windows>=3.8.0.post29")
+        p = subprocess.run([a.python, "-m", "pip", "install", "-q", "-c", str(cons), *specs], capture_output = True,
+                           text = True, encoding = "utf-8", errors = "replace", timeout = 2400)
+        rec["pip_rc"] = p.returncode
+        rec["pip_tail"] = (p.stdout + p.stderr)[-2500:]
+        if p.returncode != 0 and shutil.which("uv"):
+            p = subprocess.run(["uv", "pip", "install", "-q", "--python", a.python, "-c", str(cons), *specs],
+                               capture_output = True, text = True, encoding = "utf-8", errors = "replace", timeout = 2400)
+            rec["uv_rc"] = p.returncode
+            rec["uv_tail"] = (p.stdout + p.stderr)[-2500:]
+        rec["after"] = probe_imports()
+    return rec
+
+
+def run_tests():
+    present = [t for t in TESTS if (ck / t).is_file()]
+    rec = {"present": present, "absent": [t for t in TESTS if t not in present]}
+    if not present:
+        return rec
+    junit = work / "junit.xml"
+    cmd = [a.python, "-m", "pytest", "-q", "-o", "addopts=", "-p", "no:cacheprovider", "-rA", "--color=no",
+           f"--junitxml={junit}", "-o", "junit_family=xunit1", *present]
+    try:
+        p = subprocess.run(cmd, cwd = ck, capture_output = True, text = True, encoding = "utf-8", errors = "replace",
+                           env = env_for({"UNSLOTH_COMPILE_LOCATION": str(work / "ucache_t")}), timeout = a.timeout)
+        rc, out = p.returncode, p.stdout + p.stderr
+    except subprocess.TimeoutExpired as e:
+        rc, out = "timeout", f"TIMEOUT {e}"
+    cases = {}
+    try:
+        for case in ET.parse(junit).getroot().iter("testcase"):
+            tid = f"{case.get('classname')}::{case.get('name')}"
+            kids = {c.tag: c for c in case}
+            oc = next((o for k, o in (("error", "error"), ("failure", "failed"), ("skipped", "skipped")) if k in kids), "passed")
+            el = kids.get({"error": "error", "failed": "failure", "skipped": "skipped"}.get(oc, ""), None)
+            msg = "" if el is None else ((el.get("message") or "") + " " + (el.text or ""))[:500]
+            cases[tid] = {"outcome": oc, "message": msg}
+    except Exception as e:  # noqa: BLE001
+        out += f"\nJUNIT {e!r}"
+    rec.update({"rc": rc, "cases": cases, "tail": out[-4000:]})
+    return rec
+
+
+def cell(leg):
+    cw = work / f"cell_{leg}"
+    cw.mkdir(exist_ok = True)
+    f = cw / "cell.json"
+    try:
+        p = subprocess.run([a.python, "-u", str(HERE / "pr21044_cell.py"), "--leg", leg, "--out", str(f)], cwd = cw,
+                           capture_output = True, text = True, encoding = "utf-8", errors = "replace",
+                           env = env_for({"UNSLOTH_COMPILE_LOCATION": str(cw / "ucache")}), timeout = a.timeout)
+        r = json.loads(f.read_text(encoding = "utf-8")) if f.is_file() else {"stage": "no_output"}
+        r["rc"] = p.returncode
+        r["stderr_tail"] = (p.stderr or "")[-2500:]
+    except subprocess.TimeoutExpired:
+        r = json.loads(f.read_text(encoding = "utf-8")) if f.is_file() else {}
+        r["timeout"] = True
+    return r
+
+
+obs["head_commit"] = git("rev-parse", "HEAD")[1]
+obs["kernel_in_tree"] = "_int4_symmetric_kernel" in (ck / "unsloth/kernels/qat_int4.py").read_text(encoding = "utf-8", errors = "replace") \
+    if (ck / "unsloth/kernels/qat_int4.py").is_file() else None
+save()
+obs["deps"] = deps()
+save()
+obs["test"] = run_tests()
+save()
+obs["cells"] = {"schemes": cell("schemes")}
+save()
+obs["cells"]["compile"] = cell("compile")
+save()
