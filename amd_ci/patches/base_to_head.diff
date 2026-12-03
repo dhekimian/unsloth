@@ -1,0 +1,376 @@
+diff --git a/studio/backend/core/inference/diffusion_qwenimage21_dense_fused.py b/studio/backend/core/inference/diffusion_qwenimage21_dense_fused.py
+index 0d5f58527c..e6c6d7d8b4 100644
+--- a/studio/backend/core/inference/diffusion_qwenimage21_dense_fused.py
++++ b/studio/backend/core/inference/diffusion_qwenimage21_dense_fused.py
+@@ -209,8 +209,10 @@ def _fuse(ff: Any) -> bool:
+     gw, pw = gate.weight, proj.weight
+     if gw.shape != pw.shape or gw.dtype != pw.dtype or gw.device != pw.device:
+         return False
++    from .diffusion_zimage_fused import _cat_rows
++
+     with torch.no_grad():
+-        fused = torch.cat([gw.detach(), pw.detach()], dim = 0)
++        fused = _cat_rows([gw.detach(), pw.detach()])
+     n = gw.shape[0]
+     gate.weight = nn.Parameter(fused[:n], requires_grad = False)
+     proj.weight = nn.Parameter(fused[n:], requires_grad = False)
+diff --git a/studio/backend/core/inference/diffusion_rocm_weight_pitch.py b/studio/backend/core/inference/diffusion_rocm_weight_pitch.py
+index 66d0df1ae6..24502a908b 100644
+--- a/studio/backend/core/inference/diffusion_rocm_weight_pitch.py
++++ b/studio/backend/core/inference/diffusion_rocm_weight_pitch.py
+@@ -30,7 +30,15 @@ TABLE_STEM_TOKENS = {
+     "flux3klein": ("flux.3-klein", "flux.3-klein-base"),
+     "flux2klein4b": ("flux.2-klein",),
+ }
+-STATS = {"padded": 0, "bytes": 0, "skipped_table": 0, "skipped_other": 0, "calls": 0, "oom": 0}
++STATS = {
++    "padded": 0,
++    "bytes": 0,
++    "skipped_table": 0,
++    "skipped_other": 0,
++    "calls": 0,
++    "oom": 0,
++    "fused_groups": 0,
++}
+ _HOOK_ATTR = "_unsloth_weight_pitch_hook"
+ _CHILD_HOOKS_ATTR = "_unsloth_weight_pitch_child_hooks"
+ _DEVICE_TYPES = ("cuda",)
+@@ -205,11 +213,76 @@ def _release_old_storage(torch: Any) -> None:
+         pass
+ 
+ 
++def _record_tensors(module: Any, torch: Any) -> list:
++    """Plain 16-bit 2-D tensors held by ``_unsloth_*`` records outside the module tree (a fused QKV / gate-up weight
++    whose parts are row views of it): re-storing only the parts would leave these on the old storage."""
++    out: list = []
++    seen: set = set()
++
++    def add(t: Any) -> None:
++        if (
++            isinstance(t, torch.Tensor)
++            and type(t.data) is torch.Tensor
++            and t.dim() == 2
++            and id(t) not in seen
++        ):
++            seen.add(id(t))
++            out.append(t)
++
++    for m in module.modules():
++        for key, value in list(m.__dict__.items()):
++            if not key.startswith("_unsloth_"):
++                continue
++            items = value if isinstance(value, (tuple, list)) else (value,)
++            for item in items:
++                if type(item) is torch.nn.Linear:
++                    add(item.weight)
++                else:
++                    add(item)
++    return out
++
++
++def _storage_key(t: Any) -> Optional[tuple]:
++    try:
++        st = t.untyped_storage()
++        return (t.device, st.data_ptr(), st.nbytes())
++    except Exception:  # noqa: BLE001 - no storage (subclass / meta): never grouped
++        return None
++
++
++def _row_group(tensors: list) -> Optional[tuple]:
++    """(rows, K) when ``tensors`` are row blocks of one contiguous [rows, K] storage that they cover end to end."""
++    w0 = tensors[0]
++    K = int(w0.shape[1])
++    size = w0.element_size()
++    nbytes = w0.untyped_storage().nbytes()
++    if K <= 0 or nbytes % (K * size):
++        return None
++    rows = nbytes // (K * size)
++    covered = [False] * rows
++    for t in tensors:
++        if (
++            t.dtype != w0.dtype
++            or int(t.shape[1]) != K
++            or tuple(t.stride()) != (K, 1)
++            or t.storage_offset() % K
++        ):
++            return None
++        r0 = t.storage_offset() // K
++        if r0 + int(t.shape[0]) > rows:
++            return None
++        covered[r0 : r0 + int(t.shape[0])] = [True] * int(t.shape[0])
++    return (rows, K) if all(covered) else None
++
++
+ def pad_weights(
+     module: Any,
+     logger: Any = None,
+     family: Optional[str] = None,
+ ) -> int:
++    """Re-store eligible Linear weights at row pitch K + P. Weights that are row views of one fused tensor (QKV /
++    gate-up fusion) are re-stored together: one padded buffer for the whole fused weight, the parts and the fused
++    tensor rebound as views of it, so the fused GEMM gets the pitch and no part keeps a second copy."""
+     if module is None:
+         return 0
+     import torch
+@@ -223,9 +296,14 @@ def pad_weights(
+     arch_by_dev: dict = {}
+     p = 0
+     oom: Optional[BaseException] = None
++
++    def covered(N: int, K: int) -> bool:
++        return bool(guard) and ("*" in shapes or (int(N), int(K)) in shapes)
++
+     # Not inference tensors: later LoRA / training must save these weights for backward.
+     try:
+         with torch.inference_mode(False), torch.no_grad():
++            eligible: list = []
+             for m in module.modules():
+                 if type(m) is not torch.nn.Linear:
+                     continue
+@@ -245,26 +323,75 @@ def pad_weights(
+                 if idx not in arch_by_dev:
+                     arch = _arch(w.device)
+                     arch_by_dev[idx] = (arch, pitch(arch))
+-                arch, p = arch_by_dev[idx]
+-                if p <= 0:
++                arch, p_dev = arch_by_dev[idx]
++                if p_dev <= 0:
+                     skipped_other += 1
+                     continue
+                 if guard is None:
+                     guard = shapes is not None and (not _env() or _table_family(family, arch))
+-                N, K = w.shape
+-                if guard and ("*" in shapes or (int(N), int(K)) in shapes):
+-                    skipped_table += 1
++                eligible.append((m, p_dev))
++            # Group by storage: a part that is a row view of a fused weight shares it with the fused tensor.
++            by_storage: dict = {}
++            for m, p_dev in eligible:
++                key = _storage_key(m.weight)
++                by_storage.setdefault(key if key is not None else id(m), []).append((m, p_dev))
++            owners: dict = {}
++            if any(
++                len(g) > 1 or g[0][0].weight.numel() * g[0][0].weight.element_size() != k[2]
++                for k, g in by_storage.items()
++                if isinstance(k, tuple)
++            ):
++                for t in _record_tensors(module, torch):
++                    key = _storage_key(t)
++                    if key in by_storage:
++                        owners.setdefault(key, []).append(t)
++            for key, group in by_storage.items():
++                w = group[0][0].weight
++                p = group[0][1]
++                solo = (
++                    len(group) == 1
++                    and key not in owners
++                    and (not isinstance(key, tuple) or w.numel() * w.element_size() == key[2])
++                )
++                if solo:
++                    N, K = w.shape
++                    if covered(N, K):
++                        skipped_table += 1
++                        continue
++                    # The weight is swapped only after the full copy, so a failure here leaves it untouched.
++                    try:
++                        buf = torch.empty((N, K + p), dtype = w.dtype, device = w.device)
++                        buf[:, :K].copy_(w.data)
++                    except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
++                        oom = exc
++                        break
++                    group[0][0].weight.data = buf[:, :K]
++                    n += 1
++                    STATS["bytes"] += N * p * w.element_size()
++                    continue
++                members = [m.weight for m, _ in group]
++                extra = [t for t in owners.get(key, ()) if all(t is not mw for mw in members)]
++                shape = _row_group(members + extra)
++                if shape is None or len({pd for _, pd in group}) != 1:
++                    # Not one row-blocked fused weight: re-storing a part alone would keep the shared storage.
++                    skipped_other += len(group)
++                    continue
++                rows, K = shape
++                if covered(rows, K) or any(covered(*mw.shape) for mw in members):
++                    skipped_table += len(group)
+                     continue
+-                # The weight is swapped only after the full copy, so a failure here leaves it untouched.
+                 try:
+-                    buf = torch.empty((N, K + p), dtype = w.dtype, device = w.device)
+-                    buf[:, :K].copy_(w.data)
+-                except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
++                    buf = torch.empty((rows, K + p), dtype = w.dtype, device = w.device)
++                    buf[:, :K].copy_(w.data.as_strided((rows, K), (K, 1), 0))
++                except torch.cuda.OutOfMemoryError as exc:
+                     oom = exc
+                     break
+-                m.weight.data = buf[:, :K]
+-                n += 1
+-                STATS["bytes"] += N * p * w.element_size()
++                for t in members + extra:
++                    r0 = t.storage_offset() // K
++                    t.data = buf[r0 : r0 + int(t.shape[0]), :K]
++                n += len(group)
++                STATS["bytes"] += rows * p * w.element_size()
++                STATS["fused_groups"] += 1
+     finally:
+         # Also on error / OOM: replaced blocks stay reserved otherwise (system RAM on an APU).
+         if n or oom is not None:
+diff --git a/studio/backend/core/inference/diffusion_zimage_fused.py b/studio/backend/core/inference/diffusion_zimage_fused.py
+index 0d173f023d..52eaae2205 100644
+--- a/studio/backend/core/inference/diffusion_zimage_fused.py
++++ b/studio/backend/core/inference/diffusion_zimage_fused.py
+@@ -331,6 +331,24 @@ def _rotation_group(linears: list) -> Any:
+     return group
+ 
+ 
++def _cat_rows(ws: list) -> Any:
++    """``torch.cat(ws, dim = 0)``; parts that share a row pitch above K (the ROCm weight pitch re-stored them before
++    this fusion) give a fused weight at that pitch, so the fused GEMM keeps it. Contiguous parts: plain cat."""
++    import torch
++
++    K = ws[0].shape[1]
++    ld = ws[0].stride(0) if ws[0].dim() == 2 else 0
++    if ld <= K or any(w.dim() != 2 or w.shape[1] != K or tuple(w.stride()) != (ld, 1) for w in ws):
++        return torch.cat(ws, dim = 0)
++    buf = torch.empty((sum(w.shape[0] for w in ws), ld), dtype = ws[0].dtype, device = ws[0].device)
++    out = buf[:, :K]
++    start = 0
++    for w in ws:
++        out[start : start + w.shape[0]].copy_(w)
++        start += w.shape[0]
++    return out
++
++
+ def _fuse_linears(linears: list) -> Any:
+     """One Linear over the concatenated outputs, or None; torchao tensors are rebuilt from their data/attribute lists.
+     Parts that all rotate their input at one ConvRot group give a fused ConvRotLinear at that group."""
+@@ -352,7 +370,7 @@ def _fuse_linears(linears: list) -> Any:
+     if any(w.shape[1] != ws[0].shape[1] for w in ws):
+         return None
+     if cls in (torch.Tensor, nn.Parameter):
+-        fused_w = torch.cat([w.detach() for w in ws], dim = 0)
++        fused_w = _cat_rows([w.detach() for w in ws])
+     else:
+         names = list(getattr(cls, "tensor_data_names", ()))
+         attrs = list(getattr(cls, "tensor_attribute_names", ()))
+diff --git a/studio/backend/tests/test_diffusion_rocm_weight_pitch.py b/studio/backend/tests/test_diffusion_rocm_weight_pitch.py
+index 488be82e36..20b6673742 100644
+--- a/studio/backend/tests/test_diffusion_rocm_weight_pitch.py
++++ b/studio/backend/tests/test_diffusion_rocm_weight_pitch.py
+@@ -515,3 +515,116 @@ def test_child_hooks_keep_cfg_parallel_replica_eligible(gfx):
+     assert wp.install(model, logging.getLogger("t"), family = "moss-image") == 1
+     assert model.text_embedder._forward_pre_hooks
+     assert mg._hooks_present(model) is None
++
++
++class _FusedBlock(torch.nn.Module):
++    """Z-Image / Qwen-Image-2.1 layout: Q / K / V and gate / value parts that the fusers turn into row views."""
++
++    def __init__(self, k = 1024):
++        super().__init__()
++        bf = torch.bfloat16
++        self.attn = torch.nn.Module()
++        for name in ("to_q", "to_k", "to_v"):
++            setattr(self.attn, name, torch.nn.Linear(k, k, bias = False, dtype = bf))
++        self.ff = torch.nn.Module()
++        self.ff.gate_layer = torch.nn.Linear(k, 2 * k, bias = False, dtype = bf)
++        self.ff.proj = torch.nn.Linear(k, 2 * k, bias = False, dtype = bf)
++        self.ff.out = torch.nn.Linear(2 * k, k, bias = False, dtype = bf)
++        self.ff.activation_fn = torch.nn.functional.silu
++
++
++def _fuse_block(block, monkeypatch):
++    from core.inference import diffusion_qwenimage21_dense_fused as dense
++    from core.inference import diffusion_zimage_fused as zf
++
++    monkeypatch.setattr(dense, "_DEVICE_TYPES", ("cpu",))
++    parts = [block.attn.to_q, block.attn.to_k, block.attn.to_v]
++    fused = zf._fuse_linears(parts)
++    assert fused is not None and zf._share_storage(fused, parts)
++    block.attn.__dict__[zf._QKV_ATTR] = (fused, *parts)
++    assert dense._fuse(block.ff)
++    return zf, dense
++
++
++def _storages(*tensors) -> int:
++    return len({t.untyped_storage().data_ptr() for t in tensors})
++
++
++@pytest.mark.parametrize("order", ["fuse_then_pad", "pad_then_fuse"])
++def test_fused_weights_are_padded_and_parts_alias_them(gfx, monkeypatch, order):
++    torch.manual_seed(0)
++    block = _FusedBlock()
++    x = torch.randn(4, 1024, dtype = torch.bfloat16)
++    ref_q = block.attn.to_q(x)
++    ref_ff = block.ff.out(torch.nn.functional.silu(block.ff.gate_layer(x)) * block.ff.proj(x))
++    if order == "fuse_then_pad":
++        zf, dense = _fuse_block(block, monkeypatch)
++        assert wp.pad_weights(block) == 6
++    else:
++        assert wp.pad_weights(block) == 6
++        zf, dense = _fuse_block(block, monkeypatch)
++    qkv = block.attn.__dict__[zf._QKV_ATTR][0]
++    gate_up = block.ff.__dict__[dense._FF_ATTR][0]
++    # The fused GEMMs get the pitch ...
++    assert qkv.weight.stride() == (1024 + 64, 1) and gate_up.stride() == (1024 + 64, 1)
++    # ... and the parts are views of the fused weights: no second copy.
++    a = block.attn
++    assert _storages(qkv.weight, a.to_q.weight, a.to_k.weight, a.to_v.weight) == 1
++    assert _storages(gate_up, block.ff.gate_layer.weight, block.ff.proj.weight) == 1
++    assert zf._qkv_intact(block.attn) is qkv and dense._intact(block.ff) is gate_up
++    assert torch.equal(qkv(x).chunk(3, dim = -1)[0], ref_q)
++    assert torch.equal(dense._forward(block.ff, x), ref_ff)
++    # In-place part writes (LoRA fold) still reach the fused weight.
++    a.to_k.weight.data.zero_()
++    assert torch.count_nonzero(qkv.weight[1024:2048]) == 0
++
++
++def test_fused_group_counts_bytes_once(gfx, monkeypatch):
++    block = _FusedBlock()
++    _fuse_block(block, monkeypatch)
++    wp.pad_weights(block)
++    assert wp.STATS["fused_groups"] == 2
++    assert wp.STATS["bytes"] == (3 * 1024 + 4 * 1024 + 1024) * 64 * 2
++
++
++def test_fused_group_keeps_table_rows(gfx, monkeypatch):
++    rows = [
++        (
++            "GemmTunableOp_BFloat16_TN",
++            "tn_3072_4096_1024_ld_1024_1024_3072",
++            "Gemm_Hipblaslt_1",
++            "1.0",
++        )
++    ]
++    _table_on(monkeypatch, rows)
++    block = _FusedBlock()
++    zf, _ = _fuse_block(block, monkeypatch)
++    wp.pad_weights(block, family = "qwen-image-2.1")
++    qkv = block.attn.__dict__[zf._QKV_ATTR][0]
++    assert qkv.weight.is_contiguous() and block.attn.to_q.weight.is_contiguous()
++    assert _storages(qkv.weight, block.attn.to_q.weight) == 1
++    assert wp.STATS["skipped_table"] == 3
++
++
++def test_parts_of_an_unexpressible_shared_storage_stay(gfx):
++    """Two Linears viewing one storage at different widths: re-storing either alone keeps the storage alive."""
++    flat = torch.zeros(2048 * 1024 + 1024 * 2048, dtype = torch.bfloat16)
++    a = torch.nn.Linear(1024, 2048, bias = False, dtype = torch.bfloat16)
++    b = torch.nn.Linear(2048, 1024, bias = False, dtype = torch.bfloat16)
++    a.weight = torch.nn.Parameter(flat[: 2048 * 1024].view(2048, 1024), requires_grad = False)
++    b.weight = torch.nn.Parameter(flat[2048 * 1024 :].view(1024, 2048), requires_grad = False)
++    root = torch.nn.Sequential(a, b)
++    assert wp.pad_weights(root) == 0
++    assert a.weight.is_contiguous() and b.weight.is_contiguous()
++
++
++def test_cat_rows_is_plain_cat_for_contiguous_parts():
++    from core.inference.diffusion_zimage_fused import _cat_rows
++
++    ws = [torch.randn(4, 8), torch.randn(2, 8)]
++    out = _cat_rows(ws)
++    assert out.is_contiguous() and torch.equal(out, torch.cat(ws))
++    buf = torch.randn(6, 16)
++    padded = [buf[:4, :8], buf[4:, :8]]
++    out = _cat_rows(padded)
++    assert out.stride() == (16, 1) and torch.equal(out, torch.cat(padded))
