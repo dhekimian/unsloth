@@ -1,0 +1,267 @@
+{
+ "vm": {
+  "vm_id": "amd-gfx1151-linux-1",
+  "target": "amd:gfx1151-linux",
+  "kind": "amd",
+  "gpu": "gfx1151",
+  "lanes": 1,
+  "lane_mode": "single",
+  "lane_mode_effective": "single",
+  "purpose": "timing",
+  "exclusive": false,
+  "account": null,
+  "comparisons": [
+   "qwen-image-2-1_amd-gfx1151-linux_c4",
+   "qwen-image-2-1_amd-gfx1151-linux_c1"
+  ],
+  "slots": [
+   [
+    {
+     "tag": "trial__amd-gfx1151-linux-1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": false,
+     "comparison": null,
+     "est_min": 2.62,
+     "trial": true
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__s_bf16_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 5.24
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__s_bf16_autoforce__k1p1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 5.24
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__s_fp8_auto__k1p2",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 10.26
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__s_fp8_autoforce__k1p3",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 10.26
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__s_int8_auto__k1p4",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 9.59
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__s_int8_autoforce__k1p5",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 9.59
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__c_bf16__k1p6",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 5.33
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__c_fp8__k1p7",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 10.06
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c4__c_int8__k1p8",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c4",
+     "est_min": 8.16
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__s_bf16_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 3.0
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__s_fp8_auto__k1p1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 5.6
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__s_int8_auto__k1p2",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 5.57
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__c_bf16__k1p3",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 3.09
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__c_fp8__k1p4",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 5.41
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__c_int8__k1p5",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 4.13
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__c_int8__k1p6",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 4.13
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__c_fp8__k1p7",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 5.41
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__c_bf16__k1p8",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 3.09
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__s_int8_auto__k1p9",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 5.57
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__s_fp8_auto__k1p10",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 5.6
+    }
+   ],
+   [
+    {
+     "tag": "qwen-image-2-1_amd-gfx1151-linux_c1__s_bf16_auto__k1p11",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "qwen-image-2.1",
+     "comparison": "qwen-image-2-1_amd-gfx1151-linux_c1",
+     "est_min": 3.0
+    }
+   ]
+  ],
+  "est_min": 189.9,
+  "est_cu": 0.0
+ },
+ "base_sha": "fd720e9ceec506fa3e3b71d4f4c8042a0dfce117",
+ "bline_ref": "v0.47.1",
+ "branch": "amd-ci-dbench-amdeng-q21-linux-linux-1"
+}
