@@ -1,0 +1,75 @@
+name: "AMD CI r23 ref (Zen 5): sd.cpp AVX2 vs AVX-512 text encoder output against a full-precision text encoder"
+
+# Prebuilt bundles only. base = release master-982-0518b34-u0c69df2 Vulkan bundle (static AVX2), downloaded
+# anonymously. head = fork run 47009829326 build (cpu_floor x64), committed in this branch (sha256 250e9882...).
+# Arms: base_q4, head_q4, ref_f32 (base + Qwen3-4B BF16 gguf upcast to f32), ref_bf16, head_f32.
+# FLUX.2 klein 4B Q4_K_M, --clip-on-cpu, 512, 4 steps, 8 prompts x 2 seeds. Correctness only (no timing), so the
+# exclusive GPU group is not taken. No tokens or secrets: secret-looking env vars are dropped, downloads anonymous.
+
+on:
+  push:
+    branches: [amd-ci-r23-cpuvarref]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux:
+    name: "r23 sd.cpp TE precision reference on Linux RADV"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r23-cpuvarref-lnx"
+
+      - name: Host gate
+        run: |
+          set +e
+          python3 amd_ci/lib/gate.py --no-torch --out "$AMD_CI_WORK/out/host.json"
+          echo "AMD_CI_PY=$(command -v python3)" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: "sd.cpp TE precision reference (Vulkan RADV, TE on CPU)"
+        timeout-minutes: 150
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/ref"
+          lscpu > "$AMD_CI_WORK/out/ref/lscpu.txt" 2>&1
+          free -g > "$AMD_CI_WORK/out/ref/free.txt" 2>&1
+          timeout 8700 "$AMD_CI_PY" -I -u "$GITHUB_WORKSPACE/amd_ci/probes/cpuvar/refcheck_probe.py" \
+            --work "$AMD_CI_WORK/cpuvar" --out "$AMD_CI_WORK/out/ref/refcheck_linux.json" --budget-min 130 \
+            --base-url "https://github.com/unslothai/stable-diffusion.cpp/releases/download/master-982-0518b34-u0c69df2/sd-master-982-0518b34-u0c69df2-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip" \
+            --head-zip "$GITHUB_WORKSPACE/amd_ci/probes/cpuvar/bundles/head-Linux-Ubuntu-22.04-x86_64-vulkan.zip" \
+            > "$AMD_CI_WORK/out/ref/refcheck.log" 2>&1
+          echo "probe rc=$?"
+          tail -100 "$AMD_CI_WORK/out/ref/refcheck.log"
+          cp "$AMD_CI_WORK"/cpuvar/runs/*.log "$AMD_CI_WORK"/cpuvar/runs/*.png "$AMD_CI_WORK/out/ref/" 2>/dev/null
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r23-cpuvarref-linux
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
