@@ -1,0 +1,161 @@
+name: "AMD CI r23 (gfx1151, Zen 5): sd.cpp Vulkan bundle with ggml CPU variants vs the pinned AVX2 Vulkan bundle, text encoder on the CPU"
+
+# Prebuilt bundles only. base = release master-982-0518b34-u0c69df2 Vulkan bundle (static ggml, one AVX2 CPU
+# backend), downloaded anonymously. head = the same fork tree (0c69df28) built by the fork's prebuilt workflow
+# with cpu_floor x64 (GGML_BACKEND_DL + GGML_CPU_ALL_VARIANTS), committed in this branch. head_hsw = head with every
+# variant above haswell removed. FLUX.2 klein 4B Q4_K_M + Qwen3-4B Q4_K_M, --clip-on-cpu, 512, 4 steps, 2 prompts.
+# No tokens or secrets: every secret-looking env var is dropped, downloads are anonymous from public repos.
+
+on:
+  push:
+    branches: [amd-ci-r23-cpuvar]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux:
+    name: "r23 sd.cpp CPU variants on Linux RADV (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 200
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r23-cpuvar-lnx"
+
+      - name: Host gate
+        run: |
+          set +e
+          python3 amd_ci/lib/gate.py --no-torch --out "$AMD_CI_WORK/out/host.json"
+          echo "AMD_CI_PY=$(command -v python3)" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: "sd.cpp CPU variants A/B (Vulkan RADV, TE on CPU)"
+        timeout-minutes: 180
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/cpuvar"
+          lscpu > "$AMD_CI_WORK/out/cpuvar/lscpu.txt" 2>&1
+          timeout 10200 "$AMD_CI_PY" -I -u "$GITHUB_WORKSPACE/amd_ci/probes/cpuvar/cpuvar_probe.py" \
+            --work "$AMD_CI_WORK/cpuvar" --out "$AMD_CI_WORK/out/cpuvar/cpuvar_linux.json" --budget-min 150 \
+            --base-url "https://github.com/unslothai/stable-diffusion.cpp/releases/download/master-982-0518b34-u0c69df2/sd-master-982-0518b34-u0c69df2-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip" \
+            --head-zip "$GITHUB_WORKSPACE/amd_ci/probes/cpuvar/bundles/head-Linux-Ubuntu-22.04-x86_64-vulkan.zip" \
+            > "$AMD_CI_WORK/out/cpuvar/cpuvar.log" 2>&1
+          echo "probe rc=$?"
+          tail -60 "$AMD_CI_WORK/out/cpuvar/cpuvar.log"
+          cp "$AMD_CI_WORK"/cpuvar/runs/*.log "$AMD_CI_WORK"/cpuvar/runs/*.png "$AMD_CI_WORK/out/cpuvar/" 2>/dev/null
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r23-cpuvar-linux
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
+
+  windows:
+    name: "r23 sd.cpp CPU variants on Windows (non-Docker)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 240
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "r23-cpuvar-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stop orphans of earlier runs
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+
+      - name: "sd.cpp CPU variants A/B (Vulkan, AMD Windows driver, TE on CPU)"
+        timeout-minutes: 210
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out\cpuvar" | Out-Null
+          & $env:AMD_CI_PY -I -u "$env:GITHUB_WORKSPACE\amd_ci\probes\cpuvar\cpuvar_probe.py" `
+            --work "$env:AMD_CI_WORK\cpuvar" --out "$env:AMD_CI_WORK\out\cpuvar\cpuvar_windows.json" --budget-min 180 `
+            --base-url "https://github.com/unslothai/stable-diffusion.cpp/releases/download/master-982-0518b34-u0c69df2/sd-master-982-0518b34-u0c69df2-bin-win-vulkan-x64.zip" `
+            --head-zip "$env:GITHUB_WORKSPACE\amd_ci\probes\cpuvar\bundles\head-win-vulkan-x64.zip" *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\cpuvar\cpuvar.log" | Select-Object -Last 60 | Out-String | Write-Host
+          Write-Host "probe exit $LASTEXITCODE"
+          Get-ChildItem -Path "$env:AMD_CI_WORK\cpuvar\runs" -Include *.log,*.png -Recurse -ErrorAction SilentlyContinue |
+            Copy-Item -Destination "$env:AMD_CI_WORK\out\cpuvar" -ErrorAction SilentlyContinue
+          exit 0
+
+      - name: Stop leftover child processes
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK) | Where-Object { $_ -and $_.Length -gt 3 }
+          $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $left | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "stopped: $($left.Count)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r23-cpuvar-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
