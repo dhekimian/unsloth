@@ -1,0 +1,267 @@
+{
+ "name": "g4_engines_full",
+ "note": "Multi-user serving on one Colab G4 per level. Studio main (the merge base of unslothai/unsloth#19667) and #19667's head 208b5a6673 with coalescing on (UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED=1; cap 16). One managed account per client on FLUX.2 klein; Krea-2-Turbo and LTX-2.5 are gated repos, so their Studio clients share the owner login. The baseline UI, SGLang (batch-max 1 and batching on), vLLM-Omni (batch-max 1; batching on is NOT_RUN). Levels 1 / 4 / 16 (A/A at 1 and 16). Default tier everywhere: a load whose Studio status.request_batching mode is serial (CUDA-graph loads, by rule since 208b5a6673) is reported serial, not VOID; compiled_sizes loads are warmed at every batch size. Plus a non-default-tier pair (CUDA graphs off, UNSLOTH_DISABLE_CUDA_GRAPH=1): main + #19667 on FLUX.2 klein and Krea-2 at N=4 and N=16 (A/A at 16); the #19667 graphs-off arm must show batching.",
+ "studio_pr": {
+  "repo": "unslothai/unsloth",
+  "pr": 19667,
+  "head": "208b5a6673f39ec7658896259fb200c2f436b25d",
+  "merge_base": "2fbeddf612cb6ae83a0139993b55133b58cec050"
+ },
+ "revisions": {
+  "unsloth_sha": "208b5a6673f39ec7658896259fb200c2f436b25d",
+  "zoo_sha": "e051460833ecc8655ae878de1086904067f691b0",
+  "bline_ref": "v0.46.0"
+ },
+ "models": [
+  {
+   "family": "flux.2-klein-4b"
+  },
+  {
+   "family": "krea-2"
+  },
+  {
+   "family": "ltx-2.5"
+  }
+ ],
+ "arms": [
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "flux.2-klein-4b"
+   ],
+   "label_suffix": "main",
+   "options": {
+    "studio_src": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "expect_studio_sha": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "studio_accounts": "per_client"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "krea-2"
+   ],
+   "label_suffix": "main",
+   "options": {
+    "studio_src": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "expect_studio_sha": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "accounts_note": "single Studio account: krea/Krea-2-Turbo and Lightricks/LTX-2.5-Diffusers are gated, and Studio main refuses a managed account a gated repo it holds no Hub grant for (/v1/* 404 Model not found)",
+    "studio_hf_token": "env"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "flux.2-klein-4b"
+   ],
+   "label_suffix": "pr19667",
+   "options": {
+    "studio_batch_max": 16,
+    "server_env": {
+     "UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED": "1"
+    },
+    "studio_accounts": "per_client",
+    "expect_batching": true
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "krea-2"
+   ],
+   "label_suffix": "pr19667",
+   "options": {
+    "studio_batch_max": 16,
+    "server_env": {
+     "UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED": "1"
+    },
+    "expect_batching": true,
+    "accounts_note": "single Studio account: krea/Krea-2-Turbo and Lightricks/LTX-2.5-Diffusers are gated, and Studio main refuses a managed account a gated repo it holds no Hub grant for (/v1/* 404 Model not found)",
+    "studio_hf_token": "env"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "flux.2-klein-4b"
+   ],
+   "label_suffix": "main_nocg",
+   "options": {
+    "studio_src": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "expect_studio_sha": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "studio_accounts": "per_client",
+    "tier_label": "non-default tier: CUDA graphs off",
+    "server_env": {
+     "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+    }
+   },
+   "levels": [
+    4,
+    16
+   ],
+   "env": {
+    "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "krea-2"
+   ],
+   "label_suffix": "main_nocg",
+   "options": {
+    "studio_src": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "expect_studio_sha": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "tier_label": "non-default tier: CUDA graphs off",
+    "server_env": {
+     "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+    },
+    "accounts_note": "single Studio account: krea/Krea-2-Turbo and Lightricks/LTX-2.5-Diffusers are gated, and Studio main refuses a managed account a gated repo it holds no Hub grant for (/v1/* 404 Model not found)",
+    "studio_hf_token": "env"
+   },
+   "levels": [
+    4,
+    16
+   ],
+   "env": {
+    "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "flux.2-klein-4b"
+   ],
+   "label_suffix": "pr19667_nocg",
+   "options": {
+    "studio_batch_max": 16,
+    "server_env": {
+     "UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED": "1",
+     "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+    },
+    "studio_accounts": "per_client",
+    "expect_batching": true,
+    "tier_label": "non-default tier: CUDA graphs off"
+   },
+   "levels": [
+    4,
+    16
+   ],
+   "env": {
+    "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "bf16",
+   "families": [
+    "krea-2"
+   ],
+   "label_suffix": "pr19667_nocg",
+   "options": {
+    "studio_batch_max": 16,
+    "server_env": {
+     "UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED": "1",
+     "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+    },
+    "expect_batching": true,
+    "tier_label": "non-default tier: CUDA graphs off",
+    "accounts_note": "single Studio account: krea/Krea-2-Turbo and Lightricks/LTX-2.5-Diffusers are gated, and Studio main refuses a managed account a gated repo it holds no Hub grant for (/v1/* 404 Model not found)",
+    "studio_hf_token": "env"
+   },
+   "levels": [
+    4,
+    16
+   ],
+   "env": {
+    "UNSLOTH_DISABLE_CUDA_GRAPH": "1"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "int8",
+   "families": [
+    "ltx-2.5"
+   ],
+   "label_suffix": "main",
+   "options": {
+    "studio_src": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "expect_studio_sha": "2fbeddf612cb6ae83a0139993b55133b58cec050",
+    "accounts_note": "single Studio account: krea/Krea-2-Turbo and Lightricks/LTX-2.5-Diffusers are gated, and Studio main refuses a managed account a gated repo it holds no Hub grant for (/v1/* 404 Model not found)"
+   }
+  },
+  {
+   "stack": "studio",
+   "format": "int8",
+   "families": [
+    "ltx-2.5"
+   ],
+   "label_suffix": "pr19667",
+   "options": {
+    "studio_batch_max": 16,
+    "server_env": {
+     "UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED": "1"
+    },
+    "accounts_note": "single Studio account: krea/Krea-2-Turbo and Lightricks/LTX-2.5-Diffusers are gated, and Studio main refuses a managed account a gated repo it holds no Hub grant for (/v1/* 404 Model not found)"
+   }
+  },
+  {
+   "stack": "blineui",
+   "format": "bf16",
+   "families": [
+    "flux.2-klein-4b",
+    "krea-2"
+   ]
+  },
+  {
+   "stack": "blineui",
+   "format": "int8",
+   "families": [
+    "ltx-2.5"
+   ]
+  },
+  {
+   "stack": "vllm_omni",
+   "format": "bf16",
+   "batching": "both"
+  },
+  {
+   "stack": "sglang",
+   "format": "bf16",
+   "batching": "both"
+  }
+ ],
+ "targets": [
+  "colab:G4"
+ ],
+ "concurrency": [
+  1,
+  4,
+  16
+ ],
+ "concurrency_aa": [
+  1,
+  16
+ ],
+ "requests_per_client": {
+  "image": 4,
+  "video": 2
+ },
+ "min_window_outputs": 30,
+ "max_clients_video": 16,
+ "max_requests_video": 16,
+ "concurrency_warmup_rounds": 1,
+ "cool_to_c": 45,
+ "repeats": 3,
+ "n": 4,
+ "warmup": 2,
+ "parity": false,
+ "account": "michael"
+}
