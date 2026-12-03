@@ -54,7 +54,7 @@ jobs:
           echo "torch==2.11.0+rocm7.13.0" > "$AMD_CI_WORK/constraints.txt"
           echo "torchvision==0.26.0+rocm7.13.0" >> "$AMD_CI_WORK/constraints.txt"
           $PIP $ROCM -c "$AMD_CI_WORK/constraints.txt" transformers==5.18.0 trl==1.19.0 peft==0.22.0 accelerate \
-            bitsandbytes "datasets==4.3.0" sentencepiece protobuf hf_xet einops msgspec regex "torchao>=0.16.0" \
+            bitsandbytes "datasets>=4.7.0,<5.0.0" sentencepiece protobuf hf_xet einops msgspec regex "torchao>=0.16.0" \
             cut_cross_entropy tyro psutil rich pydantic pyyaml json5 nest-asyncio structlog "typer<0.29" packaging \
             safetensors "huggingface_hub>=1.0" tokenizers pillow numpy "gguf>=0.19" 2>&1 | tail -5
           echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
@@ -70,10 +70,12 @@ jobs:
           PIP="$AMD_CI_PY -m pip install -q --disable-pip-version-check"
           git clone -q https://github.com/unslothai/unsloth "$AMD_CI_WORK/ureq" && git -C "$AMD_CI_WORK/ureq" checkout -q a6a6a92119fd06201e715a411bb87766b5f574c3 2>/dev/null \
             || (git -C "$AMD_CI_WORK/ureq" fetch -q origin pull/21243/head && git -C "$AMD_CI_WORK/ureq" checkout -q a6a6a92119fd06201e715a411bb87766b5f574c3)
+          # trl 1.19 needs datasets >= 4.7: keep the Core stack's datasets, the rest of Studio's pins as written.
+          grep -v -E '^datasets' "$AMD_CI_WORK/ureq/studio/backend/requirements/studio.txt" > "$AMD_CI_WORK/studio_req.txt"
           $PIP --index-url https://repo.amd.com/rocm/whl/gfx1151/ --extra-index-url https://pypi.org/simple \
-            -c "$AMD_CI_WORK/constraints.txt" -r "$AMD_CI_WORK/ureq/studio/backend/requirements/studio.txt" 2>&1 | tail -5
+            -c "$AMD_CI_WORK/constraints.txt" -r "$AMD_CI_WORK/studio_req.txt" 2>&1 | tail -5
           $PIP --index-url https://repo.amd.com/rocm/whl/gfx1151/ --extra-index-url https://pypi.org/simple \
-            -c "$AMD_CI_WORK/constraints.txt" transformers==5.18.0 trl==1.19.0 peft==0.22.0 "datasets==4.3.0" 2>&1 | tail -3
+            -c "$AMD_CI_WORK/constraints.txt" transformers==5.18.0 trl==1.19.0 peft==0.22.0 "datasets>=4.7.0,<5.0.0" 2>&1 | tail -3
           "$AMD_CI_PY" -m pip list 2>/dev/null > "$AMD_CI_WORK/out/pip_list.txt"
           "$AMD_CI_PY" -c "import torch, transformers, trl, peft, datasets; print(torch.__version__, transformers.__version__, trl.__version__, peft.__version__, datasets.__version__)"
 
