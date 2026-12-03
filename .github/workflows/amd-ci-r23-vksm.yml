@@ -1,0 +1,160 @@
+name: "AMD CI r23 (gfx1151): sd.cpp Vulkan soft_max_large max-reduction (ggml#1707), base vs head, FLUX.2 klein whole VAE decode"
+
+# One probe per OS: fork 0c69df28 (Studio pin u0c69df2) vs + ggml patch 0076 (soft_max_large2/3 reduce vals[tid]),
+# FLUX.2 klein 4B Q4_K_M at 1536 / 2048 (VAE attention rows 36,864 / 65,536 wide, large softmax path) and 1024
+# (16,384, regular path, control), 2 prompts, order base,head,head,base. No tokens or secrets: every secret-looking
+# env var is dropped, downloads are anonymous from public repos.
+
+on:
+  push:
+    branches: [amd-ci-r23-vksm]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux:
+    name: "r23 sd.cpp Vulkan softmax on Linux RADV (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 300
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r23-vksm-lnx"
+
+      - name: Host gate
+        run: |
+          set +e
+          python3 amd_ci/lib/gate.py --no-torch --out "$AMD_CI_WORK/out/host.json"
+          echo "AMD_CI_PY=$(command -v python3)" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: "sd.cpp softmax A/B (Vulkan RADV)"
+        timeout-minutes: 270
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/vksm"
+          timeout 15900 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/vksm/vksm_probe.py" --os linux \
+            --work "$AMD_CI_WORK/vksm" --out "$AMD_CI_WORK/out/vksm/vksm_linux.json" --budget-min 230 \
+            > "$AMD_CI_WORK/out/vksm/vksm.log" 2>&1
+          echo "probe rc=$?"
+          tail -40 "$AMD_CI_WORK/out/vksm/vksm.log"
+          cp "$AMD_CI_WORK"/vksm/runs/*.log "$AMD_CI_WORK"/vksm/runs/*.png "$AMD_CI_WORK/out/vksm/" 2>/dev/null
+          tail -c 20000 "$AMD_CI_WORK/vksm/build.log" > "$AMD_CI_WORK/out/vksm/build_tail.log" 2>/dev/null
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r23-vksm-linux
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
+
+  windows:
+    name: "r23 sd.cpp Vulkan softmax on Windows (non-Docker)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 420
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "r23-vksm-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stop orphans of earlier runs
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+
+      - name: "sd.cpp softmax A/B (Vulkan, AMD Windows driver)"
+        timeout-minutes: 390
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out\vksm" | Out-Null
+          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\amd_ci\probes\vksm\vksm_probe.py" --os windows `
+            --work "$env:AMD_CI_WORK\vksm" --out "$env:AMD_CI_WORK\out\vksm\vksm_windows.json" --budget-min 300 *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\vksm\vksm.log" | Select-Object -Last 40 | Out-String | Write-Host
+          Write-Host "probe exit $LASTEXITCODE"
+          Get-ChildItem -Path "$env:AMD_CI_WORK\vksm\runs" -Include *.log,*.png -Recurse -ErrorAction SilentlyContinue |
+            Copy-Item -Destination "$env:AMD_CI_WORK\out\vksm" -ErrorAction SilentlyContinue
+          if (Test-Path "$env:AMD_CI_WORK\vksm\build.log") {
+            Get-Content "$env:AMD_CI_WORK\vksm\build.log" -Tail 300 -Encoding UTF8 |
+              Set-Content "$env:AMD_CI_WORK\out\vksm\build_tail.log" -Encoding UTF8
+          }
+          exit 0
+
+      - name: Stop leftover child processes
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK) | Where-Object { $_ -and $_.Length -gt 3 }
+          $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $left | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "stopped: $($left.Count)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r23-vksm-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn

@@ -1,0 +1,35 @@
+Upstream ggml-org/ggml#1707 (d31a0443, "vulkan : fix soft_max_large max-reduction using the wrong variable"), MIT.
+- soft_max_large2.comp and soft_max_large3.comp reduced the per-workgroup row maxima with the thread-local max_val
+  instead of the accumulated vals[tid], so the row maximum only sampled threads {0, 1, 3, 7, 15, 31, 63, 127}.
+  soft_max_large1.comp already reduced correctly.
+- The large path runs for rows wider than 16384 columns (unmasked VAE attention at 1536 px and above with flash
+  attention off). A row maximum that is too small makes exp(x - max) overflow (inf / NaN) once the dropped
+  partitions hold a logit more than ~88 above the sampled ones, and -inf when every sampled partition is masked.
+Rows of at most 16384 columns use soft_max.comp and are unchanged.
+
+diff --git a/src/ggml-vulkan/vulkan-shaders/soft_max_large2.comp b/src/ggml-vulkan/vulkan-shaders/soft_max_large2.comp
+index 69524f5..97d8347 100644
+--- a/src/ggml-vulkan/vulkan-shaders/soft_max_large2.comp
++++ b/src/ggml-vulkan/vulkan-shaders/soft_max_large2.comp
+@@ -36,7 +36,7 @@ void main() {
+     barrier();
+     [[unroll]] for (uint s = BLOCK_SIZE / 2; s > 0; s >>= 1) {
+         if (tid < s) {
+-            vals[tid] = max(max_val, vals[tid + s]);
++            vals[tid] = max(vals[tid], vals[tid + s]);
+         }
+         barrier();
+     }
+diff --git a/src/ggml-vulkan/vulkan-shaders/soft_max_large3.comp b/src/ggml-vulkan/vulkan-shaders/soft_max_large3.comp
+index 06efd7d..824b38a 100644
+--- a/src/ggml-vulkan/vulkan-shaders/soft_max_large3.comp
++++ b/src/ggml-vulkan/vulkan-shaders/soft_max_large3.comp
+@@ -38,7 +38,7 @@ void main() {
+     barrier();
+     [[unroll]] for (uint s = BLOCK_SIZE / 2; s > 0; s >>= 1) {
+         if (tid < s) {
+-            vals[tid] = max(max_val, vals[tid + s]);
++            vals[tid] = max(vals[tid], vals[tid + s]);
+             sumsh[tid] += sumsh[tid + s];
+         }
+         barrier();
