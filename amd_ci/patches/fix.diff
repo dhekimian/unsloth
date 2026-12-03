@@ -1,0 +1,33 @@
+diff --git a/studio/backend/core/inference/diffusion_minimax_h3_image.py b/studio/backend/core/inference/diffusion_minimax_h3_image.py
+index 248a5116c9..a7bc061b9a 100644
+--- a/studio/backend/core/inference/diffusion_minimax_h3_image.py
++++ b/studio/backend/core/inference/diffusion_minimax_h3_image.py
+@@ -4078,9 +4078,10 @@ def resolve_dit_scheme(
+         if req in QUANT_SCHEMES:
+             return None, f"{req} needs a CUDA device; {dev.type} runs bf16"
+         return None, f"{dev.type}: bf16"
+-    try:
+-        import torchao  # noqa: F401
+-    except Exception:  # noqa: BLE001 - torchao absent
++    from .diffusion_precision import torchao_quantize_importable
++
++    # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports fine but cannot quantize.
++    if not torchao_quantize_importable():
+         return None, "torchao unavailable: bf16"
+     if req == "fp8":
+         cap = torch.cuda.get_device_capability(dev)
+diff --git a/studio/backend/core/inference/video_ltx25_te_worker.py b/studio/backend/core/inference/video_ltx25_te_worker.py
+index e155e0fc23..c31f6a57ac 100644
+--- a/studio/backend/core/inference/video_ltx25_te_worker.py
++++ b/studio/backend/core/inference/video_ltx25_te_worker.py
+@@ -1371,6 +1371,10 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
+     try:
+         _activate_sidecar(config.get("venv_dir") or "")
+         _bind_device(config)
++        # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
++        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
++
++        install_windows_rocm_wide_head_sdpa_guard()
+         tokenizer, model = _load(config)
+         import transformers
+ 
