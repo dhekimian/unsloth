@@ -7,6 +7,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--adapter", required=True)
 ap.add_argument("--ref", required=True)
 ap.add_argument("--out", required=True)
+ap.add_argument("--gguf-file", default="", help="reload with gguf_file = this, gguf_packed = True (the hint's call)")
 args = ap.parse_args()
 R = {"adapter": args.adapter}
 T0 = time.time()
@@ -23,7 +24,9 @@ try:
 
     t = time.time()
     with contextlib.redirect_stdout(Tee()):
-        model, tok = FastLanguageModel.from_pretrained(args.adapter, max_seq_length=2048)
+        kw = dict(gguf_file=args.gguf_file, gguf_packed=True) if args.gguf_file else {}
+        R["call_kwargs"] = kw
+        model, tok = FastLanguageModel.from_pretrained(args.adapter, max_seq_length=2048, **kw)
     R["load_s"] = round(time.time() - t, 1)
     R["load_notes"] = [l for l in buf.getvalue().splitlines() if ("16bit" in l or "16-bit" in l or "gguf" in l.lower())][:20]
     R["is_peft"] = hasattr(model, "peft_config")
@@ -38,6 +41,9 @@ try:
         with torch.no_grad():
             lb = model(input_ids=ref["ids"].cuda()).logits[0, -8:].float().cpu()
     R["adapter_effect_max_abs"] = float((lb - ref["logits"]).abs().max())
+    if "base_logits" in ref:
+        # Base forward across processes: the cross-process noise floor the LoRA difference compares against.
+        R["base_max_abs_diff"] = float((lb - ref["base_logits"]).abs().max())
     R["status"] = "OK"
 except BaseException as e:
     R["status"] = "FAIL"

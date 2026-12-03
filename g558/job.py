@@ -27,6 +27,8 @@ ap.add_argument("--b-steps", type=int, default=0)
 ap.add_argument("--no-b2", action="store_true")
 ap.add_argument("--lever-nocompile", action="store_true")
 ap.add_argument("--z-patch", default="", help="diff applied over --z-head as tree z_patch (lever key _TREE=zpatch)")
+ap.add_argument("--u-patch", default="", help="diff applied over --u-head before it is installed")
+ap.add_argument("--llama-cpu", action="store_true", help="build llama.cpp for the CPU (no CUDA)")
 args = ap.parse_args()
 J = os.path.abspath(os.getcwd())
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,10 +82,23 @@ def build_llama():
         build["commit"] = subprocess.run("git -C lcpp log -1 --format='%H %cd'", shell=True, cwd=J, text=True, capture_output=True).stdout.strip()
         if args.no_llama_build:
             build["rc"] = "skipped"; return
-        r = subprocess.run("cmake -S lcpp -B lcpp/build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF "
+        dev = "-DGGML_CUDA=OFF -DGGML_NATIVE=ON" if args.llama_cpu else "-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native"
+        r = subprocess.run(f"cmake -S lcpp -B lcpp/build {dev} -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF "
                            "-DCMAKE_BUILD_TYPE=Release > lcpp_cmake.log 2>&1 && cmake --build lcpp/build -j 16 --target llama-completion "
-                           "> lcpp_build.log 2>&1", shell=True, cwd=J)
+                           "llama-perplexity > lcpp_build.log 2>&1", shell=True, cwd=J)
         build["rc"] = r.returncode
+        if r.returncode != 0 and args.llama_cpu:
+            # No toolchain on the host: the release's prebuilt Ubuntu x64 CPU binaries.
+            import urllib.request
+            rel = json.load(urllib.request.urlopen("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"))
+            asset = next(a for a in rel["assets"] if "bin-ubuntu-x64" in a["name"] and a["name"].endswith((".zip", ".tar.gz")))
+            build["prebuilt"] = asset["browser_download_url"]
+            q = subprocess.run(f"mkdir -p lcpp_bin && cd lcpp_bin && curl -sL -o a '{asset['browser_download_url']}' && "
+                               f"(unzip -q a || tar -xzf a) && d=$(dirname $(find $PWD -name llama-perplexity -type f | head -1)) && "
+                               f"mkdir -p ../lcpp/build && rm -rf ../lcpp/build/bin && ln -sfn $d ../lcpp/build/bin && ls ../lcpp/build/bin | head",
+                               shell=True, cwd=J, text=True, capture_output=True)
+            print(q.stdout[-1500:], q.stderr[-1500:], flush=True)
+            build["rc"] = q.returncode
     except Exception as e:
         build["rc"] = -1; build["error"] = repr(e)
     build["s"] = round(time.time() - t)
@@ -101,6 +116,8 @@ for name, url, ref, sha in (("u_head", "https://github.com/unslothai/unsloth", a
                             ("u_main", "https://github.com/unslothai/unsloth", "main", args.u_main),
                             ("z_main", "https://github.com/unslothai/unsloth-zoo", "main", args.z_main)):
     sh(f"git clone -q {url} {name} && git -C {name} fetch -q origin {ref} && git -C {name} checkout -q {sha} && git -C {name} log -1 --format='%H %s'")
+if args.u_patch:
+    sh(f"git -C u_head apply {HERE}/{args.u_patch} && git -C u_head diff --stat")
 sh(f"{PY} -m pip install -q --no-deps --force-reinstall --no-cache-dir ./z_head ./u_head 2>&1 | tail -2", check=False)
 if args.z_patch:
     sh(f"git clone -q z_head z_patch && git -C z_patch apply {HERE}/{args.z_patch} && git -C z_patch diff --stat")
@@ -225,6 +242,31 @@ if "studio" in PH:
         S["arms"]["studio"] = json.load(open(f"{ART}/studio.json"))
     except Exception as ex:
         S["arms"]["studio"] = {"status": "NO_RESULT", "error": repr(ex), "tail": txt[-4000:]}
+    save()
+if "export_exp" in PH:
+    # Expert LoRA export on the real model, then llama.cpp (base GGUF + LoRA GGUF) perplexity vs PyTorch's.
+    PPL = os.path.join(J, "ppl_text.txt")
+    sh(f"{PY} -c \"import json; rows=[json.loads(l) for l in open('{DATA}')][200:300]; "
+       f"open('{PPL}','w').write(chr(10).join(m['value'] for r in rows for m in r['conversations']))\"")
+    out, r = run_arm("E1_tf518_dense_exp", "dense", steps=args.a2_steps or 6, flags=f"--ppl-file {PPL} --ppl-chunks 8 --no-gen")
+    bt.join()
+    S["llama_build"] = dict(build)
+    lora = sorted(glob.glob(os.path.join(out, "lora_gguf", "*.gguf")))
+    res = {"lora_files": [(os.path.basename(p), os.path.getsize(p)) for p in lora]}
+    if build.get("rc") == 0 and lora and shards:
+        for k, extra in (("base", ""), ("lora", f"--lora {lora[0]}")):
+            rc, txt = sh(f"{J}/lcpp/build/bin/llama-perplexity -m {shards[0]} {extra} -f {PPL} -c 512 -b 512 --chunks 8 "
+                         f"-t $(nproc) 2>&1 | grep -E 'Final estimate|error|failed|lora|adapter|load_tensors' | tail -12", check=False, timeout=5400)
+            m = [l for l in txt.splitlines() if "Final estimate" in l]
+            res[k] = {"rc": rc, "final": m[-1] if m else None, "tail": txt[-1500:]}
+            save()
+        rc, txt = sh(f"{J}/lcpp/build/bin/llama-completion -m {shards[0]} --lora {lora[0]} -n 32 --temp 0 -no-cnv -t $(nproc) "
+                     f"-p 'Explain in two sentences why the sky is blue.' 2>/dev/null | tail -5", check=False, timeout=1800)
+        res["gen_lora"] = txt[-800:]
+    elif build.get("rc") != 0:
+        sh(f"tail -30 {J}/lcpp_build.log {J}/lcpp_cmake.log", check=False)
+    S["arms"]["E1_tf518_dense_exp"]["llama_cpp"] = res
+    json.dump(S["arms"]["E1_tf518_dense_exp"], open(os.path.join(ART, "E1_tf518_dense_exp.json"), "w"), indent=1, default=str)
     save()
 if "small" in PH:
     full_targets = args.targets

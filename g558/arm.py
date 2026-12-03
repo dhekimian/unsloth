@@ -25,6 +25,8 @@ ap.add_argument("--no-save", action="store_true")
 ap.add_argument("--no-gen", action="store_true")
 ap.add_argument("--optim", default="adamw_8bit")
 ap.add_argument("--gen-repeat", type=int, default=1, help="generate this many times (the first may compile)")
+ap.add_argument("--ppl-file", default="", help="llama-perplexity recipe on this text: base (adapter off) and LoRA")
+ap.add_argument("--ppl-chunks", type=int, default=8)
 args = ap.parse_args()
 os.makedirs(args.out, exist_ok=True)
 T0 = time.time()
@@ -278,6 +280,35 @@ try:
         traceback.print_exc()
     dump()
 
+    # ------------------------------------------------------------------ perplexity (llama-perplexity's recipe), base vs LoRA
+    if args.ppl_file:
+        import math
+
+        @torch.no_grad()
+        def ppl(path, n=512):
+            ids_ = tok(open(path).read(), add_special_tokens=False)["input_ids"]
+            add_bos = bool(getattr(tok, "add_bos_token", False)) and tok.bos_token_id is not None
+            n_chunk = min(args.ppl_chunks, len(ids_) // n)
+            first, nll, cnt = n // 2, 0.0, 0
+            for c in range(n_chunk):
+                chunk = list(ids_[c * n:(c + 1) * n])
+                if add_bos:
+                    chunk[0] = tok.bos_token_id
+                x = torch.tensor([chunk], device="cuda")
+                lp = torch.log_softmax(model(input_ids=x).logits.float()[0][first:n - 1], -1)
+                nll += float(-lp.gather(1, x[0, first + 1:n, None]).sum()); cnt += n - 1 - first
+            return {"ppl": math.exp(nll / cnt), "chunks": n_chunk, "tokens": len(ids_), "add_bos": add_bos}
+        model.eval()
+        try:
+            RES["ppl_lora"] = ppl(args.ppl_file)
+            with model.disable_adapter():
+                RES["ppl_base"] = ppl(args.ppl_file)
+            log("PPL", RES["ppl_base"], RES["ppl_lora"])
+        except Exception as e:
+            RES["ppl_error"] = f"{type(e).__name__}: {e}"[:1500]
+            traceback.print_exc()
+        dump()
+
     # ------------------------------------------------------------------ reference logits + generate
     prompt = [{"role": "user", "content": "Explain in two sentences why the sky is blue."}]
     pids = tok.apply_chat_template(prompt, add_generation_prompt=True, return_tensors="pt")
@@ -287,7 +318,13 @@ try:
     model.eval()
     with torch.no_grad():
         lg = model(input_ids=pids).logits[0, -8:].float().cpu()
-    torch.save({"ids": pids.cpu(), "logits": lg}, os.path.join(args.out, "ref_logits.pt"))
+        lg2 = model(input_ids=pids).logits[0, -8:].float().cpu()
+        with model.disable_adapter():
+            lb = model(input_ids=pids).logits[0, -8:].float().cpu()
+    # Same process, same input twice: the run-to-run noise floor of this forward.
+    RES["ref_repeat_max_abs"] = float((lg - lg2).abs().max())
+    RES["ref_adapter_effect_max_abs"] = float((lg - lb).abs().max())
+    torch.save({"ids": pids.cpu(), "logits": lg, "base_logits": lb}, os.path.join(args.out, "ref_logits.pt"))
     if not args.no_gen:
         FastLanguageModel.for_inference(model)
         for rep in range(max(1, args.gen_repeat)):
