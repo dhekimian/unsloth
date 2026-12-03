@@ -155,7 +155,8 @@ jobs:
           & $py -m pip install -q "transformers==5.15.1" accelerate psutil numpy huggingface_hub structlog safetensors httpx requests pyyaml rich typeguard defusedxml anyio pydantic fastapi diffusers pillow jinja2
           if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: Studio deps install failed"; exit $LASTEXITCODE }
           & $py -c "import torch, transformers; print('torch', torch.__version__, 'hip', torch.version.hip, 'transformers', transformers.__version__)"
-          & $py -c "import torchao" 2>$null; if ($LASTEXITCODE -eq 0) { Write-Host "FATAL: a real torchao is installed"; exit 1 }
+          & $py -c "import importlib.util, sys; sys.exit(1 if importlib.util.find_spec('torchao') else 0)"
+          if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: a real torchao is installed"; exit 1 }
           Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
           # If the change needs a ROCm torch, install it here and then re-gate with
           # --require rocm gpu --expect-arch gfx1151. The gate EXITS 1 when it is
