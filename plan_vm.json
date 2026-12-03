@@ -1,0 +1,80 @@
+{
+ "vm": {
+  "vm_id": "amd-gfx1151-linux-1",
+  "target": "amd:gfx1151-linux",
+  "kind": "amd",
+  "gpu": "gfx1151",
+  "lanes": 1,
+  "lane_mode": "single",
+  "lane_mode_effective": "single",
+  "purpose": "timing",
+  "exclusive": false,
+  "account": null,
+  "comparisons": [
+   "flux-3-klein_amd-gfx1151-linux_c4",
+   "flux-3-klein_amd-gfx1151-linux_c1"
+  ],
+  "slots": [
+   [
+    {
+     "tag": "trial__amd-gfx1151-linux-1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": false,
+     "comparison": null,
+     "est_min": 3.46,
+     "trial": true
+    }
+   ],
+   [
+    {
+     "tag": "flux-3-klein_amd-gfx1151-linux_c4__s_int8_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "flux.3-klein",
+     "comparison": "flux-3-klein_amd-gfx1151-linux_c4",
+     "est_min": 6.93
+    }
+   ],
+   [
+    {
+     "tag": "flux-3-klein_amd-gfx1151-linux_c4__c_int8__k1p1",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "flux.3-klein",
+     "comparison": "flux-3-klein_amd-gfx1151-linux_c4",
+     "est_min": 4.34
+    }
+   ],
+   [
+    {
+     "tag": "flux-3-klein_amd-gfx1151-linux_c1__s_int8_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "flux.3-klein",
+     "comparison": "flux-3-klein_amd-gfx1151-linux_c1",
+     "est_min": 5.19
+    }
+   ],
+   [
+    {
+     "tag": "flux-3-klein_amd-gfx1151-linux_c1__c_int8__k1p1",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "flux.3-klein",
+     "comparison": "flux-3-klein_amd-gfx1151-linux_c1",
+     "est_min": 2.6
+    }
+   ]
+  ],
+  "est_min": 82.5,
+  "est_cu": 0.0
+ },
+ "base_sha": "fd720e9ceec506fa3e3b71d4f4c8042a0dfce117",
+ "bline_ref": "v0.47.1",
+ "branch": "amd-ci-dbench-amdeng-smoke-linux-linux-1"
+}
