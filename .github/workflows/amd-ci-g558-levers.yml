@@ -1,0 +1,100 @@
+name: "AMD CI: G558 Qwen3.8-Flash-Next GGUF training levers (A/A + A/B), gfx1151"
+
+# Timing run, no PR base/head: g558/job.py levers phase (each arm in its own process, same box): A/A repeats of
+# the default packed run, then one knob per arm. Holds the shared GPU group so no co-tenant moves the numbers.
+# No tokens or secrets: HF downloads are public repos.
+
+on:
+  push:
+    branches: [amd-ci-g558-levers]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  gpu:
+    name: "G558 Flash-Next GGUF levers (exclusive)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 345
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "g558-levers"
+
+      - name: Host facts
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/artifacts"
+          {
+            echo "runner=${RUNNER_NAME:-?}"
+            uname -a
+            df -h "$RUNNER_TEMP" /tmp "$HOME"
+            free -g
+            nproc
+            grep -H . /sys/class/drm/card*/device/mem_info_vram_total /sys/class/drm/card*/device/mem_info_gtt_total
+            python3 --version
+          } > "$AMD_CI_WORK/out/host_facts.txt" 2>&1
+          cat "$AMD_CI_WORK/out/host_facts.txt"
+
+      - name: Environment and real gate
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          V="$AMD_CI_WORK/venv"
+          python3 -m venv "$V"
+          "$V/bin/python" -m pip install -q --upgrade pip 2>&1 | tail -2
+          PIP="$V/bin/python -m pip install -q --disable-pip-version-check"
+          ROCM="--index-url https://repo.amd.com/rocm/whl/gfx1151/ --extra-index-url https://pypi.org/simple"
+          $PIP $ROCM "torch==2.11.0+rocm7.13.0" "torchvision==0.26.0+rocm7.13.0" 2>&1 | tail -5
+          echo "torch==2.11.0+rocm7.13.0" > "$AMD_CI_WORK/constraints.txt"
+          echo "torchvision==0.26.0+rocm7.13.0" >> "$AMD_CI_WORK/constraints.txt"
+          $PIP $ROCM -c "$AMD_CI_WORK/constraints.txt" transformers==5.18.0 trl==1.19.0 peft==0.22.0 accelerate \
+            bitsandbytes "datasets>=4.7.0,<5.0.0" sentencepiece protobuf hf_xet einops msgspec regex "torchao>=0.16.0" \
+            cut_cross_entropy tyro psutil rich pydantic pyyaml json5 nest-asyncio structlog "typer<0.29" packaging \
+            safetensors "huggingface_hub>=1.0" tokenizers pillow numpy "gguf>=0.19" 2>&1 | tail -5
+          echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 --out "$AMD_CI_WORK/out/host.json"
+          "$V/bin/python" -c "import torch; p=torch.cuda.get_device_properties(0); print('torch', torch.__version__, 'hip', torch.version.hip, p.name, getattr(p,'gcnArchName',None), p.total_memory/2**30, 'GiB')" \
+            | tee "$AMD_CI_WORK/out/torch_info.txt"
+
+      - name: Driver (levers)
+        timeout-minutes: 300
+        run: |
+          set +e
+          unset HF_TOKEN HUGGING_FACE_HUB_TOKEN
+          W="$AMD_CI_WORK/run"
+          mkdir -p "$W" "$AMD_CI_WORK/hf"
+          export HF_HOME="$AMD_CI_WORK/hf" HF_HUB_DISABLE_IMPLICIT_TOKEN=1
+          export TRITON_CACHE_DIR="$AMD_CI_WORK/triton" HOME="$AMD_CI_WORK/home"
+          mkdir -p "$HOME"
+          cd "$W"
+          "$AMD_CI_PY" "$GITHUB_WORKSPACE/g558/memsample.py" "$AMD_CI_WORK/out/artifacts/memsample.csv" &
+          SP=$!
+          "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/g558/job.py" --skip-install --no-llama-build --optim adamw_torch \
+            --phases levers --lever-steps 16 --extra-levers "L_grouped0:UNSLOTH_GGUF_GROUPED_MAX_ROWS=0" \
+            --u-head a6a6a92119fd06201e715a411bb87766b5f574c3 --z-head ed4cd1279875885bf4304b645baff4416efe65c5 \
+            --u-main 37acaf9c1cf1f5e531fa4cc8a909793aafe7c71b --z-main 4801906673c1e0372e020e5fe73f1fa38784b23f \
+            2>&1 | while IFS= read -r l; do echo "$(date +%s) $l"; done | tee "$AMD_CI_WORK/out/artifacts/driver.log"
+          rc=${PIPESTATUS[0]}
+          kill "$SP"
+          echo "driver rc=$rc"
+          cp -r "$W/artifacts/." "$AMD_CI_WORK/out/artifacts/"
+          df -h "$RUNNER_TEMP" >> "$AMD_CI_WORK/out/artifacts/driver.log"
+          exit "$rc"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g558-levers-gfx1151
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
