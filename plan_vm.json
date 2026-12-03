@@ -1,0 +1,125 @@
+{
+ "vm": {
+  "vm_id": "amd-gfx1151-linux-1",
+  "target": "amd:gfx1151-linux",
+  "kind": "amd",
+  "gpu": "gfx1151",
+  "lanes": 1,
+  "lane_mode": "single",
+  "lane_mode_effective": "single",
+  "purpose": "timing",
+  "exclusive": false,
+  "account": null,
+  "comparisons": [
+   "minimax-h3_amd-gfx1151-linux_c1",
+   "minimax-h3-image_amd-gfx1151-linux_c4",
+   "minimax-h3-image_amd-gfx1151-linux_c1"
+  ],
+  "slots": [
+   [
+    {
+     "tag": "trial__amd-gfx1151-linux-1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": false,
+     "comparison": null,
+     "est_min": 12.21,
+     "trial": true
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3_amd-gfx1151-linux_c1__s_int8_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3",
+     "comparison": "minimax-h3_amd-gfx1151-linux_c1",
+     "est_min": 24.42
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3_amd-gfx1151-linux_c1__s_int8_auto__k1p1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3",
+     "comparison": "minimax-h3_amd-gfx1151-linux_c1",
+     "est_min": 24.42
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3_amd-gfx1151-linux_c1__s_int8_auto__k1p2",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3",
+     "comparison": "minimax-h3_amd-gfx1151-linux_c1",
+     "est_min": 24.42
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3-image_amd-gfx1151-linux_c4__s_int8_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3-image",
+     "comparison": "minimax-h3-image_amd-gfx1151-linux_c4",
+     "est_min": 6.16
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3-image_amd-gfx1151-linux_c4__s_int8_autoforce__k1p1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3-image",
+     "comparison": "minimax-h3-image_amd-gfx1151-linux_c4",
+     "est_min": 6.16
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3-image_amd-gfx1151-linux_c1__s_int8_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3-image",
+     "comparison": "minimax-h3-image_amd-gfx1151-linux_c1",
+     "est_min": 3.92
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3-image_amd-gfx1151-linux_c1__s_int8_auto__k1p1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3-image",
+     "comparison": "minimax-h3-image_amd-gfx1151-linux_c1",
+     "est_min": 3.92
+    }
+   ],
+   [
+    {
+     "tag": "minimax-h3-image_amd-gfx1151-linux_c1__s_int8_auto__k1p2",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "minimax-h3-image",
+     "comparison": "minimax-h3-image_amd-gfx1151-linux_c1",
+     "est_min": 3.92
+    }
+   ]
+  ],
+  "est_min": 169.6,
+  "est_cu": 0.0
+ },
+ "base_sha": "fd720e9ceec506fa3e3b71d4f4c8042a0dfce117",
+ "bline_ref": "v0.47.1",
+ "branch": "amd-ci-dbench-amdeng-h3-linux-linux-1"
+}
