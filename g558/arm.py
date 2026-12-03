@@ -245,11 +245,15 @@ try:
         hooks = [m.register_forward_pre_hook(lambda mod, a, k: cap.append((mod, tuple(x.detach().clone() if torch.is_tensor(x) else x for x in a), dict(k))) or None, with_kwargs=True)
                  for _, m in iter_frozen_table_modules(model)]
         model.eval()
-        ids = tok(texts[1], return_tensors="pt", truncation=True, max_length=args.seq).input_ids.cuda()
+        # An unseen row (training draws from the first rows): its first gather reads table rows the steps did not touch.
+        ids = tok(texts[-1], return_tensors="pt", truncation=True, max_length=args.seq).input_ids.cuda()
+        from unsloth_zoo.frozen_table_store import FROZEN_TABLE_STATS as _FTS
+        s0 = dict(_FTS)
         with torch.no_grad():
             model(input_ids=ids)
         for h in hooks:
             h.remove()
+        RES["gather_unseen_forward_stats"] = {k: _FTS.get(k, 0) - s0.get(k, 0) for k in _FTS}
         gb = []
         for mod, a, k in cap[:4]:
             times_cold, times_warm = [], []
