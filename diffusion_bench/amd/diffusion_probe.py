@@ -51,6 +51,12 @@ sys.path.insert(0, str(HERE))
 
 GFX1151_INDEX = "https://repo.amd.com/rocm/whl/gfx1151/"
 TORCH_PINS = ["torch>=2.11.0,<2.12.0", "torchvision>=0.26.0,<0.27.0"]
+# Windows: what Studio's install.ps1 installs for gfx1151 (AMD multi-arch index, pinned rocm7.14.0 trio), not the
+# Linux per-arch gfx1151 build: Studio ships a TunableOp table per build and the Linux one's hipBLASLt solution ids
+# crash F.linear on Windows ("Expected iter != ops_.end()").
+WIN_MULTIARCH_INDEX = "https://repo.amd.com/rocm/whl-multi-arch/"
+WIN_TORCH_PINS = ["torch[device-gfx1151]==2.11.0+rocm7.14.0", "torchvision[device-gfx1151]==0.26.0+rocm7.14.0"]
+WIN_AUDIO_PIN = "torchaudio==2.11.0+rocm7.14.0"
 # The diffusers pin the Windows gfx1151 runs used (Studio's shipped pin at the time), when the checkout has no
 # requirements/diffusers-pin.txt of its own.
 DIFFUSERS_FALLBACK = "diffusers @ https://github.com/huggingface/diffusers/archive/80c7ed262aeffbeb43ef13ae04baeb9b84515a69.zip"
@@ -212,7 +218,10 @@ def ensure_runtime(mode: str, host: dict, checkout: Path, work: Path) -> dict:
     windows = platform.system() == "Windows"
     need_torch = not host.get("hip")
     if need_torch:
-        pip(["--index-url", GFX1151_INDEX, *TORCH_PINS], out["steps"])
+        if windows:
+            pip(["--index-url", WIN_MULTIARCH_INDEX, *WIN_TORCH_PINS], out["steps"])
+        else:
+            pip(["--index-url", GFX1151_INDEX, *TORCH_PINS], out["steps"])
     if windows and (need_torch or not (host.get("packages") or {}).get("diffusers")):
         pin = checkout / "studio" / "backend" / "requirements" / "diffusers-pin.txt"
         pip(["-r", str(pin)] if pin.is_file() else [DIFFUSERS_FALLBACK], out["steps"])
@@ -367,8 +376,13 @@ def ensure_baseline(spec: dict, host: dict, work: Path, ref: Optional[str], dry:
             pins.append(f"{dist}=={metadata.version(dist)}")  # the job's own gfx1151 build, not a newer one
         except metadata.PackageNotFoundError:
             pins.append(dist)
-    pip = [py, "-m", "pip", "install", "--disable-pip-version-check", "--index-url", GFX1151_INDEX, *pins]
-    out["torchaudio"] = step("torch", [*pip, "torchaudio"]) == 0
+    if platform.system() == "Windows":  # the same multi-arch rocm7.14.0 build as the Studio venv
+        pins = [WIN_TORCH_PINS[0], WIN_TORCH_PINS[1]]
+        pip = [py, "-m", "pip", "install", "--disable-pip-version-check", "--index-url", WIN_MULTIARCH_INDEX, *pins]
+        out["torchaudio"] = step("torch", [*pip, WIN_AUDIO_PIN]) == 0
+    else:
+        pip = [py, "-m", "pip", "install", "--disable-pip-version-check", "--index-url", GFX1151_INDEX, *pins]
+        out["torchaudio"] = step("torch", [*pip, "torchaudio"]) == 0
     if not out["torchaudio"] and step("torch_no_audio", pip):  # audio nodes only; image cells run without it
         out["action"] = "failed: torch"
         return out
