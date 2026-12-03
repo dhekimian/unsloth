@@ -1,0 +1,160 @@
+diff --git a/studio/backend/core/inference/diffusion_vae_canvas.py b/studio/backend/core/inference/diffusion_vae_canvas.py
+index c067b76676..b82f95960b 100644
+--- a/studio/backend/core/inference/diffusion_vae_canvas.py
++++ b/studio/backend/core/inference/diffusion_vae_canvas.py
+@@ -17,7 +17,9 @@ Levers, each with its own switch (``0`` turns it off):
+   ``N`` forces N);
+ - tile graphs: ``UNSLOTH_DIFFUSION_VAE_TILE_GRAPHS`` (one CUDA graph per tile batch shape, replicas on their own
+   streams and pools, one replica on ROCm; raced in place on the real tiles against eager, eager kept unless a graph
+-  arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas);
++  arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas;
++  Windows ROCm takes none unless forced, since HIP graphs on Windows PAL are not safe yet, and races there with a
++  host clock because HIP event timing is broken on Windows);
+ - half decoder: ``UNSLOTH_DIFFUSION_VAE_HALF`` (fp16 block GEMMs and attention for ViT decoders whose norms,
+   scales and residual stream are pinned fp32; every decode is probed for non-finite or flat output, which re-decodes
+   in fp32 and keeps fp32 for the load).
+@@ -28,7 +30,9 @@ from __future__ import annotations
+ import hashlib
+ import inspect
+ import os
++import sys
+ import threading
++import time
+ import types
+ import weakref
+ from typing import Any, Optional
+@@ -292,6 +296,40 @@ def _is_rocm() -> bool:
+     return is_rocm_torch(torch)
+ 
+ 
++def _windows_rocm() -> bool:
++    return sys.platform == "win32" and _is_rocm()
++
++
++class _HostEvent:
++    """Host-clock stand-in for a timing ``torch.cuda.Event``: Windows ROCm event times are broken
++    (rocm-systems#13190), so ``record`` waits for the stream and reads ``perf_counter``."""
++
++    __slots__ = ("t",)
++
++    def __init__(self) -> None:
++        self.t = 0.0
++
++    def record(self, stream: Any = None) -> None:
++        import torch
++        (stream or torch.cuda.current_stream()).synchronize()
++        self.t = time.perf_counter()
++
++    def synchronize(self) -> None:
++        pass
++
++    def elapsed_time(self, end: "_HostEvent") -> float:
++        return (end.t - self.t) * 1000.0
++
++
++def _timing_event() -> Any:
++    """A timing event for the graph race: the device clock, or the host clock on Windows ROCm."""
++    if _windows_rocm():
++        return _HostEvent()
++    import torch
++
++    return torch.cuda.Event(enable_timing = True)
++
++
+ class _Replica:
+     __slots__ = ("graph", "stream", "static_in", "static_out", "done", "consumed", "bytes", "pool")
+ 
+@@ -578,6 +616,8 @@ def _graph_arms(vae: Any, device: Any) -> tuple:
+         return ()
+     if forced is not None:
+         return (1,) if _is_rocm() else (forced,)
++    if _windows_rocm():
++        return ()  # HIP graphs on Windows PAL wait on rocm-systems#12952 and #15521; forcing still opts in
+     return GRAPH_REPLICAS_ROCM if _is_rocm() else GRAPH_REPLICAS
+ 
+ 
+@@ -646,7 +686,7 @@ def canvas_decode(
+             if arm == 0 and not race.warm:
+                 race.warm = True
+             else:
+-                timed = (torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True))
++                timed = (_timing_event(), _timing_event())
+                 timed[0].record()
+         try:
+             if arm:
+diff --git a/studio/backend/tests/test_diffusion_vae_canvas.py b/studio/backend/tests/test_diffusion_vae_canvas.py
+index 724b54b792..9238a81429 100644
+--- a/studio/backend/tests/test_diffusion_vae_canvas.py
++++ b/studio/backend/tests/test_diffusion_vae_canvas.py
+@@ -422,6 +422,71 @@ def test_graph_arms_off_cpu_and_by_switch(monkeypatch):
+     assert C._graph_arms(vae, cuda) == (3,)
+ 
+ 
++def test_windows_rocm_takes_no_tile_graphs_unless_forced(monkeypatch):
++    """HIP graphs on Windows PAL are not safe yet: no capture there by default; Linux ROCm and CUDA unchanged."""
++    import sys
++
++    vae = _tiny_image_vae()
++    vae._unsloth_canvas_graphs = True
++    cuda = torch.device("cuda")
++    monkeypatch.setattr(C, "_is_rocm", lambda: True)
++    monkeypatch.setattr(sys, "platform", "win32")
++    assert C._graph_arms(vae, cuda) == ()
++    monkeypatch.setenv(C.TILE_GRAPHS_ENV, "1")
++    assert C._graph_arms(vae, cuda) == (1,), "a forced setting still opts in"
++    monkeypatch.setenv(C.TILE_GRAPHS_ENV, "0")
++    assert C._graph_arms(vae, cuda) == ()
++    monkeypatch.delenv(C.TILE_GRAPHS_ENV)
++    monkeypatch.setattr(sys, "platform", "linux")
++    assert C._graph_arms(vae, cuda) == C.GRAPH_REPLICAS_ROCM
++    monkeypatch.setattr(C, "_is_rocm", lambda: False)
++    monkeypatch.setattr(sys, "platform", "win32")
++    assert C._graph_arms(vae, cuda) == C.GRAPH_REPLICAS
++
++
++def test_windows_rocm_race_times_with_the_host_clock(monkeypatch):
++    """HIP event timing is broken on Windows (rocm-systems#13190): the race reads a synchronized host clock there."""
++    import sys
++
++    made = []
++
++    class _DevEvent:
++        def __init__(self, enable_timing = False):
++            made.append(enable_timing)
++
++    class _Stream:
++        syncs = 0
++
++        def synchronize(self):
++            _Stream.syncs += 1
++
++    stream = _Stream()
++    monkeypatch.setattr(torch.cuda, "Event", _DevEvent)
++    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a, **k: stream)
++    monkeypatch.setattr(C, "_is_rocm", lambda: True)
++    monkeypatch.setattr(sys, "platform", "linux")
++    assert isinstance(C._timing_event(), _DevEvent) and made == [
++        True
++    ], "Linux ROCm keeps the device clock"
++    monkeypatch.setattr(C, "_is_rocm", lambda: False)
++    monkeypatch.setattr(sys, "platform", "win32")
++    assert isinstance(C._timing_event(), _DevEvent), "Windows CUDA keeps the device clock"
++    monkeypatch.setattr(C, "_is_rocm", lambda: True)
++    clock = iter([1.0, 1.25])
++    monkeypatch.setattr(C.time, "perf_counter", lambda: next(clock))
++    start, end = C._timing_event(), C._timing_event()
++    assert len(made) == 2, "no device event on Windows ROCm"
++    start.record()
++    end.record()
++    assert _Stream.syncs == 2, "each mark waits for the stream"
++    end.synchronize()
++    assert start.elapsed_time(end) == pytest.approx(250.0)
++    r = C._Race((1,))
++    r.pending += [(0, start, end)]
++    r.settle()
++    assert r.ms[0] == pytest.approx(250.0) and r.calls[0] == 1
++
++
+ @pytest.mark.parametrize(
+     "env, value", [("UNSLOTH_DIFFUSION_CUDA_GRAPHS", "0"), ("UNSLOTH_DISABLE_CUDA_GRAPH", "1")]
+ )
