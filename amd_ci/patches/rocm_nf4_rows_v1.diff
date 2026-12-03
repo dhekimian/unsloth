@@ -1,0 +1,113 @@
+diff --git a/unsloth/kernels/utils.py b/unsloth/kernels/utils.py
+index 95469c5..3106295 100644
+--- a/unsloth/kernels/utils.py
++++ b/unsloth/kernels/utils.py
+@@ -2023,6 +2023,94 @@ def _shim_rows_linear(
+     return _add_bias(out, bias)
+ 
+ 
++# gfx1151 (Strix Halo) with ROCm bitsandbytes: 2 to 16 decode rows otherwise dequantize the whole 4-bit weight to
++# 16 bits and run a GEMM per step (bitsandbytes runs no fused 4-bit GEMM on HIP), moving about 9x the packed bytes.
++# nf4_gemm_rows reads the packed weight once, dequantizing tiles in registers for tl.dot (WMMA).
++# UNSLOTH_ROCM_NF4_ROWS=0 turns this off (dequantize, as before).
++_ROCM_NF4_ROWS = (
++    _USE_NF4_KERNELS
++    and _is_rocm_torch(torch)
++    and os.environ.get("UNSLOTH_ROCM_NF4_ROWS", "1") != "0"
++)
++_ROCM_NF4_ROWS_ARCHS = ("gfx1151",)
++_ROCM_NF4_ROWS_MIN = max(2, int(os.environ.get("UNSLOTH_ROCM_NF4_ROWS_MIN", "2")))
++_ROCM_NF4_ROWS_DEVICE = {}
++ROCM_NF4_ROWS_STATS = {"calls": 0}
++if _ROCM_NF4_ROWS:
++    try:
++        from .nf4_gemm_rows import nf4_gemm_rows as _rocm_nf4_gemm_rows
++    except Exception:
++        _ROCM_NF4_ROWS = False
++
++
++def _rocm_nf4_rows_device_ok(device):
++    index = device.index
++    ok = _ROCM_NF4_ROWS_DEVICE.get(index)
++    if ok is None:
++        try:
++            arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
++            ok = arch in _ROCM_NF4_ROWS_ARCHS
++        except Exception:
++            ok = False
++        _ROCM_NF4_ROWS_DEVICE[index] = ok
++    return ok
++
++
++def _rocm_nf4_rows_linear(X, W, quant_state):
++    """X (M, 1, K) @ dequant(W).T as (M, 1, N) through nf4_gemm_rows on gfx1151, or None. Eager only."""
++    M, K = X.shape[0], X.shape[-1]
++    if (
++        not _ROCM_NF4_ROWS
++        or not _USE_NF4_KERNELS
++        or not _ROCM_NF4_ROWS_MIN <= M <= 16
++        or X.dim() != 3
++        or X.shape[1] != 1
++        or type(quant_state) is list
++        or getattr(quant_state, "quant_type", None) != "nf4"
++        or X.dtype not in (torch.float16, torch.bfloat16)
++        or quant_state.dtype is not X.dtype
++        or W.device != X.device
++        or len(quant_state.shape) != 2
++        or (torch.is_grad_enabled() and X.requires_grad)
++        or _shim_autocast_mismatch(X)
++        or _shim_rows_declined(X)
++        or not _rocm_nf4_rows_device_ok(X.device)
++    ):
++        return None
++    N = int(quant_state.shape[0])
++    if W.numel() * 2 != N * K or not (W.is_contiguous() or W.t().is_contiguous()):
++        return None
++    absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = _unpack_quant_state(
++        quant_state
++    )
++    if any(
++        t is not None and isinstance(t, torch_Tensor) and t.device != X.device
++        for t in (absmax, code, code2, absmax2, offset)
++    ):
++        return None
++    try:
++        out = _rocm_nf4_gemm_rows(
++            X.reshape(M, K).contiguous(),
++            W,
++            absmax,
++            code2,
++            absmax2,
++            offset,
++            code,
++            blocksize,
++            blocksize2,
++            shape,
++        )
++    except Exception as error:
++        if not _nf4_kernels_failed(error):
++            raise
++        return None
++    if out is None:
++        return None
++    ROCM_NF4_ROWS_STATS["calls"] += 1
++    return out.view(M, 1, N)
++
++
+ class _NF4Plans(dict):
+     # Rows -> _NF4Plan; dropped by copies and pickles.
+     def __reduce__(self):
+@@ -2179,6 +2267,13 @@ def fast_linear_forward(
+     elif bsz == 1 and q_len == 1 and _quant_state_dtype(W_quant) != torch_float32:
+         # The 4bit gemv kernels are fp16/bf16 only.
+         out = fast_gemv(X, W, W_quant, out = out)
++    elif (
++        _ROCM_NF4_ROWS
++        and 2 <= bsz <= 16
++        and not _is_compiling()
++        and (rows := _rocm_nf4_rows_linear(X, W, W_quant)) is not None
++    ):
++        out = rows if out is None else out.copy_(rows)
+     elif (
+         2 <= bsz <= _GEMV_MAX_ROWS
+         and _USE_NF4_KERNELS
