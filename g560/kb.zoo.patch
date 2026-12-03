@@ -1,0 +1,127 @@
+diff --git a/unsloth_zoo/temporary_patches/moe_gc_keep_base.py b/unsloth_zoo/temporary_patches/moe_gc_keep_base.py
+index 6137edd0e..6eaf3679c 100644
+--- a/unsloth_zoo/temporary_patches/moe_gc_keep_base.py
++++ b/unsloth_zoo/temporary_patches/moe_gc_keep_base.py
+@@ -28,8 +28,10 @@ kept base the same way.
+ Memory: kept outputs live from a layer's first pass to its replay, so all of them coexist at the start of
+ backward. They are capped at UNSLOTH_MOE_GC_KEEP_BASE_MB per device (default auto: 4% of the device's total
+ memory); past the cap the oldest kept outputs (earliest layers, replayed last) are dropped and recomputed
+-as before. UNSLOTH_MOE_GC_KEEP_BASE=0 turns it off. Only the dequant / grouped_mm base path takes part
+-(not the fused NF4 GEMM, MXFP4 or the selective dequant plan), and nothing engages while tracing."""
++as before. UNSLOTH_MOE_GC_KEEP_BASE=0 turns it off. The dequant / grouped_mm base path takes part, and so do packed
++expert stacks (packed_experts: GGUF, NVFP4, MXFP8; FP8 block has its own keep in moe_fp8_grouped), whose base GEMM
++decodes the stack each time (kept_packed_mm). The fused NF4 GEMM, legacy MXFP4 and the selective dequant plan do not,
++and nothing engages while tracing."""
+ 
+ __all__ = [
+     "KEEP_BASE_STATS",
+@@ -38,6 +40,7 @@ __all__ = [
+     "keep_base_slot",
+     "kept_base_bytes",
+     "kept_base_mm",
++    "kept_packed_mm",
+ ]
+ 
+ import collections
+@@ -235,3 +238,45 @@ def kept_base_mm(inputs, offsets, weight_provider, recompute, lora, source, slot
+         # New tensor over the kept storage, so the kept one keeps no autograd history.
+         return GroupedMMKeptBase.apply(inputs, offsets, weight_provider, [base.detach()]), lora
+     return base, lora
++
++
++class PackedKeptBase(torch.autograd.Function):
++    """Returns the kept base output of a frozen packed stack (handed over in a one-element list, so it is not an
++    autograd input); backward is dX = grad @ W^T through the packed op (`dx_fn`), as the packed op's own backward."""
++
++    @staticmethod
++    def forward(ctx, inputs, dx_fn, box):
++        ctx.dx_fn = dx_fn
++        return box.pop()
++
++    @staticmethod
++    def backward(ctx, grad_output):
++        if not ctx.needs_input_grad[0]:
++            return None, None, None
++        with torch.no_grad():
++            return ctx.dx_fn(grad_output.contiguous()), None, None
++
++
++def kept_packed_mm(inputs, slot, proj, base_fn, dx_fn):
++    """Base output for one projection of a frozen packed stack inside a checkpoint, or None for the normal path.
++    `base_fn(x)` is x @ W and `dx_fn(g)` is g @ W^T, both run without autograd. First pass (no grad): the base
++    GEMM runs and its output is kept. Replay: the kept output (or, when it was dropped, the base recomputed without
++    grad) stands in for the base GEMM, so the replay decodes the stack only for dX. The LoRA stays on the
++    separated path, which recomputes it the same way in both passes."""
++    grad = torch.is_grad_enabled()
++    grad_forward = _grad_forward(slot.frame)
++    if (slot.replaying or grad_forward) != grad:
++        return None
++    if slot.replaying:
++        base = slot.take(proj, inputs.shape[0], inputs.dtype, inputs.device)
++        if base is None:
++            with torch.no_grad():
++                base = base_fn(inputs)
++        return PackedKeptBase.apply(inputs, dx_fn, [base])
++    with torch.no_grad():
++        base = base_fn(inputs)
++    slot.store(proj, base)
++    if grad_forward:
++        # New tensor over the kept storage, so the kept one keeps no autograd history.
++        return PackedKeptBase.apply(inputs, dx_fn, [base.detach()])
++    return base
+diff --git a/unsloth_zoo/temporary_patches/moe_utils.py b/unsloth_zoo/temporary_patches/moe_utils.py
+index b438b75d5..64334280a 100644
+--- a/unsloth_zoo/temporary_patches/moe_utils.py
++++ b/unsloth_zoo/temporary_patches/moe_utils.py
+@@ -2023,17 +2023,31 @@ def _mxfp4_fused_enabled(param, dtype, rows = None) -> bool:
+     return mxfp4_grouped_mm_available(param.device)
+ 
+ 
+-def _mxfp4_base_grouped_mm(inputs, offsets, counts, weight_provider, recompute, layout):
++def _mxfp4_base_grouped_mm(inputs, offsets, counts, weight_provider, recompute, layout, keep_slot = None, proj = None):
+     """Fused decode-in-GEMM, else dequantize with a transposed decode for backward."""
+     param, transpose_b = layout
+     if is_new_packed_expert_param(param):
+-        # NVFP4 / MXFP8: chunked dequantize + grouped GEMM for forward and dX (packed_experts.py).
++        # NVFP4 / MXFP8 / GGUF: chunked dequantize + grouped GEMM for forward and dX (packed_experts.py).
+         from unsloth_zoo.packed_experts import packed_expert_grouped_linear
+         if (
+             inputs.dtype == torch.float32 and inputs.device.type == "cuda"
+             and torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") in (torch.bfloat16, torch.float16)
+         ):
+             inputs = inputs.to(torch.get_autocast_dtype("cuda"))
++        if keep_slot is not None and not torch.compiler.is_compiling() and not param.requires_grad:
++            # Inside an Unsloth checkpoint: the replay reuses the first pass's base output (moe_gc_keep_base).
++            try:
++                from unsloth_zoo.temporary_patches.moe_gc_keep_base import kept_packed_mm
++            except ImportError:
++                kept_packed_mm = None
++            if kept_packed_mm is not None:
++                out = kept_packed_mm(
++                    inputs, keep_slot, proj,
++                    lambda x: packed_expert_grouped_linear(x, param, counts, transpose_b),
++                    lambda g: packed_expert_grouped_linear(g, param, counts, not transpose_b),
++                )
++                if out is not None:
++                    return out
+         return packed_expert_grouped_linear(inputs, param, counts, transpose_b)
+     scales = param.mxfp4_scales
+     if scales.device != param.device:
+@@ -6169,7 +6183,7 @@ def forward_native_grouped_mm(
+         elif _gate_up_layout is not None:
+             mm1_out = _mxfp4_base_grouped_mm(
+                 permuted_input, offsets, num_tokens_per_expert, _gate_up_provider,
+-                _moe_recompute_enabled(_gate_up_src, dtype=hidden_states.dtype), _gate_up_layout,
++                _moe_recompute_enabled(_gate_up_src, dtype=hidden_states.dtype), _gate_up_layout, keep_slot, "gate_up",
+             )
+         else:
+             mm1_out = _nf4_fused_base_mm(permuted_input, offsets, _gate_up_src, "gate_up", hidden_dim, model_type, self)
+@@ -6365,7 +6379,7 @@ def forward_native_grouped_mm(
+         elif _down_layout is not None:
+             mm2_out = _mxfp4_base_grouped_mm(
+                 inter, offsets, num_tokens_per_expert, _down_provider,
+-                _moe_recompute_enabled(_down_src, dtype=hidden_states.dtype), _down_layout,
++                _moe_recompute_enabled(_down_src, dtype=hidden_states.dtype), _down_layout, keep_slot, "down",
+             )
+         else:
+             mm2_out = _nf4_fused_base_mm(inter, offsets, _down_src, "down", hidden_dim, model_type, self)
