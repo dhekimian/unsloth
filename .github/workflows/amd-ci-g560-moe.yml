@@ -1,0 +1,90 @@
+name: "AMD CI: G560 GGUF packed MoE (Qwen3-30B-A3B UD) at seq 8192: does the GC planner checkpoint layers under an L4 / A100 sized cap, and does keep-base engage, gfx1151"
+
+# Timing run, no PR base/head: g560/driver.py runs each arm in its own process with fresh Inductor / Triton /
+# Unsloth caches on one Strix Halo box, on a shared GPU (correctness / planner decisions only, no timing evidence).
+# No tokens or secrets: HF downloads are public repos.
+
+on:
+  push:
+    branches: [amd-ci-g560-moe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  gpu:
+    name: "G560 GGUF MoE checkpoint planner at 8k (shared GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "g560-moe"
+
+      - name: Host facts
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/artifacts"
+          {
+            echo "runner=${RUNNER_NAME:-?}"
+            uname -a
+            df -h "$RUNNER_TEMP" /tmp "$HOME"
+            free -g
+            nproc
+            grep -H . /sys/class/drm/card*/device/mem_info_vram_total /sys/class/drm/card*/device/mem_info_gtt_total
+            python3 --version
+          } > "$AMD_CI_WORK/out/host_facts.txt" 2>&1
+          cat "$AMD_CI_WORK/out/host_facts.txt"
+
+      - name: Environment and real gate
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          V="$AMD_CI_WORK/venv"
+          python3 -m venv "$V"
+          "$V/bin/python" -m pip install -q --upgrade pip 2>&1 | tail -2
+          PIP="$V/bin/python -m pip install -q --disable-pip-version-check"
+          ROCM="--index-url https://repo.amd.com/rocm/whl/gfx1151/ --extra-index-url https://pypi.org/simple"
+          $PIP $ROCM "torch==2.11.0+rocm7.13.0" "torchvision==0.26.0+rocm7.13.0" 2>&1 | tail -5
+          echo "torch==2.11.0+rocm7.13.0" > "$AMD_CI_WORK/constraints.txt"
+          echo "torchvision==0.26.0+rocm7.13.0" >> "$AMD_CI_WORK/constraints.txt"
+          $PIP $ROCM -c "$AMD_CI_WORK/constraints.txt" transformers==5.24.1 trl==1.18.2 peft==0.22.0 accelerate \
+            bitsandbytes "datasets>=4.7.0,<5.0.0" sentencepiece protobuf hf_xet einops msgspec regex "torchao>=0.16.0" \
+            cut_cross_entropy tyro psutil rich pydantic pyyaml json5 nest-asyncio structlog "typer<0.29" packaging \
+            safetensors "huggingface_hub>=1.0" tokenizers pillow numpy "gguf>=0.19" 2>&1 | tail -5
+          echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
+          "$V/bin/python" "$GITHUB_WORKSPACE/amd_ci/lib/gate.py" --require rocm gpu \
+            --expect-arch gfx1151 --min-gpus 1 --out "$AMD_CI_WORK/out/host.json"
+          "$V/bin/python" -c "import torch; p=torch.cuda.get_device_properties(0); print('torch', torch.__version__, 'hip', torch.version.hip, p.name, getattr(p,'gcnArchName',None), p.total_memory/2**30, 'GiB')" \
+            | tee "$AMD_CI_WORK/out/torch_info.txt"
+
+      - name: Driver (per-type vs shared graph arms)
+        timeout-minutes: 300
+        run: |
+          set +e
+          unset HF_TOKEN HUGGING_FACE_HUB_TOKEN
+          W="$AMD_CI_WORK/run"
+          mkdir -p "$W" "$AMD_CI_WORK/hf"
+          export HF_HOME="$AMD_CI_WORK/hf" HF_HUB_DISABLE_IMPLICIT_TOKEN=1
+          export HOME="$AMD_CI_WORK/home"
+          mkdir -p "$HOME"
+          cd "$W"
+          "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/g560/driver.py" --u-sha 68740d33c22d049cb0153160f3ee46cf360f5002 --z-sha f7de5abd1907d0d33228b070974d0f84c13bbbfd --arm D24:base:unsloth/Qwen3-30B-A3B-GGUF:Qwen3-30B-A3B-UD-Q4_K_XL.gguf:bf16:6::8192:G560_MEM_GB=24 --arm O24:base:unsloth/Qwen3-30B-A3B-GGUF:Qwen3-30B-A3B-UD-Q4_K_XL.gguf:bf16:6::8192:G560_MEM_GB=24,UNSLOTH_BLOCK_MOE=outside --arm O0_24:base:unsloth/Qwen3-30B-A3B-GGUF:Qwen3-30B-A3B-UD-Q4_K_XL.gguf:bf16:6::8192:G560_MEM_GB=24,UNSLOTH_BLOCK_MOE=outside,UNSLOTH_MOE_GC_KEEP_BASE=0 --arm D40:base:unsloth/Qwen3-30B-A3B-GGUF:Qwen3-30B-A3B-UD-Q4_K_XL.gguf:bf16:6::8192:G560_MEM_GB=40 --arm O40:base:unsloth/Qwen3-30B-A3B-GGUF:Qwen3-30B-A3B-UD-Q4_K_XL.gguf:bf16:6::8192:G560_MEM_GB=40,UNSLOTH_BLOCK_MOE=outside --arm O0_40:base:unsloth/Qwen3-30B-A3B-GGUF:Qwen3-30B-A3B-UD-Q4_K_XL.gguf:bf16:6::8192:G560_MEM_GB=40,UNSLOTH_BLOCK_MOE=outside,UNSLOTH_MOE_GC_KEEP_BASE=0 --arm D24b:base:unsloth/Qwen3-30B-A3B-GGUF:Qwen3-30B-A3B-UD-Q4_K_XL.gguf:bf16:6::8192:G560_MEM_GB=24 \
+            2>&1 | while IFS= read -r l; do echo "$(date +%s) $l"; done | tee "$AMD_CI_WORK/out/artifacts/driver.log"
+          rc=${PIPESTATUS[0]}
+          echo "driver rc=$rc"
+          cp -r "$W/artifacts/." "$AMD_CI_WORK/out/artifacts/"
+          exit "$rc"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g560-moe-gfx1151
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
