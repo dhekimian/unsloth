@@ -1,7 +1,7 @@
 name: "AMD CI: G445 Qwen3.8-27B GGUF shared vs per-type vs p3, gfx1151"
 
 # Pure measurement (no PR): unsloth c0d90d8f74 (main), zoo 81e85ad985 (main); p3 = unsloth main + g445/p3.unsloth.patch.
-# One process per arm, fresh Inductor / Triton / Unsloth caches per arm, FX + AOT caches off, holding the GPU group.
+# Run 2: interleaved order, per-arm HOME / HF_HOME / MIOpen DB isolation. One process per arm, fresh Inductor / Triton / Unsloth caches per arm, FX + AOT caches off, holding the GPU group.
 # No tokens or secrets: public HF repos only.
 
 on:
@@ -64,22 +64,23 @@ jobs:
         run: |
           set +e
           unset HF_TOKEN HUGGING_FACE_HUB_TOKEN UNSLOTH_GGUF_SHARED_GRAPH
-          export HF_HOME="$AMD_CI_WORK/hf" HF_HUB_DISABLE_IMPLICIT_TOKEN=1 G445_ARM_TIMEOUT=4800
+          export HF_HOME="$AMD_CI_WORK/hf" HF_HUB_DISABLE_IMPLICIT_TOKEN=1 G445_ARM_TIMEOUT=4800 G445_ISOLATE_HOME=1
           M="unsloth/Qwen3.8-27B-GGUF:Qwen3.8-27B-UD-Q4_K_XL.gguf:bf16:20:1:1024"
           cd "$AMD_CI_WORK/out"
           "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/g445/driver.py" \
             --u-sha c0d90d8f7472455bd4c28aeafc48879c26c0314f --z-sha 81e85ad985147f9e2268435e13e4de85ff29ce0a \
             --arm "base:base:$M" \
-            --arm "base_pertype:base:$M:UNSLOTH_GGUF_SHARED_GRAPH=0" \
             --arm "p3:p3:$M" \
+            --arm "base_pertype:base:$M:UNSLOTH_GGUF_SHARED_GRAPH=0" \
             --arm "base_aa:base:$M" \
+            --arm "p3_aa:p3:$M" \
             2>&1 | while IFS= read -r l; do echo "$(date +%s) $l"; done | tee "$AMD_CI_WORK/out/artifacts/arms.log"
           rc=${PIPESTATUS[0]}
           echo "driver rc=$rc"
           rm -rf "$AMD_CI_WORK/out/m_"* "$AMD_CI_WORK/out/u_"* "$AMD_CI_WORK/out/z_"* "$AMD_CI_WORK/out/caches" "$AMD_CI_WORK/out/text.txt"
           n=$(find "$AMD_CI_WORK/out/artifacts" -name '*.json' | wc -l)
           echo "arm jsons: $n"
-          test "$n" -eq 4
+          test "$n" -eq 5
 
       - uses: actions/upload-artifact@v4
         if: always()

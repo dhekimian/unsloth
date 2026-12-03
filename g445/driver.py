@@ -52,6 +52,12 @@ for i, spec in enumerate(args.arm):
                PYTHONPATH = f"{J}/u_{tree}:{J}/z_{tree}",
                TORCHINDUCTOR_CACHE_DIR = f"{d}/inductor", TRITON_CACHE_DIR = f"{d}/triton", UNSLOTH_COMPILE_LOCATION = f"{d}/ucache",
                TORCHINDUCTOR_FX_GRAPH_CACHE = "0", TORCHINDUCTOR_AUTOGRAD_CACHE = "0", TMPDIR = f"{d}/tmp")
+    if os.environ.get("G445_ISOLATE_HOME", "0") == "1":
+        for k in ("home", "home/.cache", "home/.config", "hf", "miopen_db", "miopen_cache"):
+            os.makedirs(f"{d}/{k}", exist_ok = True)
+        env.update(HOME = f"{d}/home", XDG_CACHE_HOME = f"{d}/home/.cache", XDG_CONFIG_HOME = f"{d}/home/.config",
+                   HF_HOME = f"{d}/hf", MIOPEN_USER_DB_PATH = f"{d}/miopen_db", MIOPEN_CUSTOM_CACHE_DIR = f"{d}/miopen_cache")
+    sh(f"echo PRE-ARM real-home caches; du -s $HOME/.cache/* $HOME/.config/miopen $HOME/.triton $HOME/.miopen {os.environ.get('HF_HOME', '')}/* 2>/dev/null | head -30; free -g | head -2", check = False)
     for kv in filter(None, extra.split(",")):
         k, v = kv.split("=", 1); env[k] = v
     out = os.path.join(ART, f"{i}_{name}.json")
@@ -76,5 +82,6 @@ for i, spec in enumerate(args.arm):
         print("\n".join(lines[-60:]), flush = True)
     open(os.path.join(ART, f"{i}_{name}.log.tail"), "w").write("\n".join(lines[-400:]))
     print(f"RECORD arm {name} wall {time.time() - t:.0f}s rc {pr.returncode} total {time.time() - T0:.0f}s", flush = True)
+    sh(f"echo POST-ARM isolated caches; du -s {d}/home/.cache/* {d}/home/.config/* {d}/home/.* {d}/miopen_db {d}/miopen_cache {d}/hf/* 2>/dev/null | head -30", check = False)
     shutil.rmtree(d, ignore_errors = True)
 print(f"RECORD all done {time.time() - T0:.0f}s", flush = True)
