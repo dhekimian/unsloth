@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -65,6 +66,9 @@ print("PROBE_JSON " + json.dumps(out, default=str))
 '''
 
 
+_PIP = {"PIL": "pillow", "yaml": "pyyaml", "cv2": "opencv-python-headless", "sklearn": "scikit-learn"}
+
+
 def _ensure_diffusers(py: str) -> str:
     r = subprocess.run([py, "-c", "import diffusers"], capture_output=True)
     if r.returncode == 0:
@@ -89,10 +93,19 @@ def main() -> int:
         if env_val is not None:
             env["UNSLOTH_DIFFUSION_VAE_TILE_GRAPHS"] = env_val
         env["PYTHONPATH"] = backend
-        r = subprocess.run([sys.executable, "-c", _CHILD, backend, str(a.decodes)], env=env,
-                           capture_output=True, text=True, timeout=1800, cwd=backend)
-        line = next((l for l in r.stdout.splitlines() if l.startswith("PROBE_JSON ")), None)
-        res = json.loads(line[len("PROBE_JSON "):]) if line else {"error": f"no probe line, rc={r.returncode}"}
+        for _ in range(12):
+            r = subprocess.run([sys.executable, "-c", _CHILD, backend, str(a.decodes)], env=env,
+                               capture_output=True, text=True, timeout=1800, cwd=backend)
+            line = next((l for l in r.stdout.splitlines() if l.startswith("PROBE_JSON ")), None)
+            res = json.loads(line[len("PROBE_JSON "):]) if line else {"error": f"no probe line, rc={r.returncode}"}
+            m = re.match(r"ModuleNotFoundError\(\"No module named '([^'.]+)", res.get("error") or "")
+            if not m:
+                break
+            pkg = _PIP.get(m.group(1), m.group(1))
+            pi = subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], capture_output=True, text=True)
+            obs.setdefault("installed", []).append(f"{pkg} rc={pi.returncode}")
+            if pi.returncode:
+                break
         res["rc"] = r.returncode
         if r.returncode or not line:
             res["stderr_tail"] = (r.stderr or "")[-3000:]
