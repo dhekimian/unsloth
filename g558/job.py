@@ -26,6 +26,7 @@ ap.add_argument("--a2-steps", type=int, default=0)
 ap.add_argument("--b-steps", type=int, default=0)
 ap.add_argument("--no-b2", action="store_true")
 ap.add_argument("--lever-nocompile", action="store_true")
+ap.add_argument("--z-patch", default="", help="diff applied over --z-head as tree z_patch (lever key _TREE=zpatch)")
 args = ap.parse_args()
 J = os.path.abspath(os.getcwd())
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,6 +102,8 @@ for name, url, ref, sha in (("u_head", "https://github.com/unslothai/unsloth", a
                             ("z_main", "https://github.com/unslothai/unsloth-zoo", "main", args.z_main)):
     sh(f"git clone -q {url} {name} && git -C {name} fetch -q origin {ref} && git -C {name} checkout -q {sha} && git -C {name} log -1 --format='%H %s'")
 sh(f"{PY} -m pip install -q --no-deps --force-reinstall --no-cache-dir ./z_head ./u_head 2>&1 | tail -2", check=False)
+if args.z_patch:
+    sh(f"git clone -q z_head z_patch && git -C z_patch apply {HERE}/{args.z_patch} && git -C z_patch diff --stat")
 
 
 def fp(tree):
@@ -112,7 +115,7 @@ def fp(tree):
     return out
 
 
-S["fingerprints"] = {t: fp(t) for t in ("u_head", "z_head", "u_main", "z_main")}
+S["fingerprints"] = {t: fp(t) for t in ("u_head", "z_head", "u_main", "z_main", "z_patch")}
 sh(f"{PY} -c 'import torch, transformers, trl, peft; print(torch.__version__, transformers.__version__, trl.__version__, peft.__version__, torch.cuda.get_device_name())'")
 sh("nvidia-smi --query-gpu=name,memory.total --format=csv; free -g; df -h / | tail -1; nproc", check=False)
 save()
@@ -146,7 +149,7 @@ def env_for(tree_u, tree_z, tag, extra=None):
 def run_arm(tag, mode, tree="head", steps=None, extra_env=None, flags="", timeout=4800):
     out = os.path.join(J, "runs", tag)
     shutil.rmtree(out, ignore_errors=True)
-    tu, tz = ("u_head", "z_head") if tree == "head" else ("u_main", "z_main")
+    tu, tz = {"head": ("u_head", "z_head"), "main": ("u_main", "z_main"), "zpatch": ("u_head", "z_patch")}[tree]
     rc, txt = sh(f"{PY} -u -W ignore {HERE}/arm.py --name {tag} --mode {mode} --repo {args.repo} --gguf-file {GGUF} --data {DATA} "
                  f"--out {out} --steps {steps or args.steps} --targets {args.targets} --optim {args.optim} {flags}",
                  env=env_for(tu, tz, tag, extra_env), check=False, timeout=timeout)
@@ -234,7 +237,8 @@ if "levers" in PH:
     run_arm("L_aa2", "packed", steps=args.lever_steps, flags=fl)
     for spec in [x for x in args.extra_levers.split(";") if x]:
         tag, kv = spec.split(":", 1)
-        run_arm(tag, "packed", steps=args.lever_steps, flags=fl, extra_env=dict(p.split("=", 1) for p in kv.split(",")))
+        ev = dict(p.split("=", 1) for p in kv.split(","))
+        run_arm(tag, "packed", tree=ev.pop("_TREE", "head"), steps=args.lever_steps, flags=fl, extra_env=ev)
     auto_mode = None
     for tb in S["arms"]["L_aa1"].get("tables", []):
         auto_mode = tb.get("mode")

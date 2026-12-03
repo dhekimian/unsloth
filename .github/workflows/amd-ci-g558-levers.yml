@@ -80,8 +80,8 @@ jobs:
           "$AMD_CI_PY" "$GITHUB_WORKSPACE/g558/memsample.py" "$AMD_CI_WORK/out/artifacts/memsample.csv" &
           SP=$!
           "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/g558/job.py" --skip-install --no-llama-build --optim adamw_torch \
-            --phases levers --lever-steps 16 --extra-levers "L_grouped0:UNSLOTH_GGUF_GROUPED_MAX_ROWS=0;L_disk_pread32:UNSLOTH_FROZEN_TABLE=disk,UNSLOTH_FROZEN_TABLE_READER=pread,UNSLOTH_FROZEN_TABLE_THREADS=32" \
-            --u-head a6a6a92119fd06201e715a411bb87766b5f574c3 --z-head c0b42eb89e86e6026241840c9b277c3341c131af --z-ref main \
+            --phases levers --lever-steps 16 --extra-levers "L_grouped0:UNSLOTH_GGUF_GROUPED_MAX_ROWS=0;L_disk_g559read32:UNSLOTH_FROZEN_TABLE=disk,_TREE=zpatch" --z-patch g559_zoo.diff \
+            --u-head a6a6a92119fd06201e715a411bb87766b5f574c3 --z-head f7de5abd1907d0d33228b070974d0f84c13bbbfd --z-ref main \
             --u-main 37acaf9c1cf1f5e531fa4cc8a909793aafe7c71b --z-main 4801906673c1e0372e020e5fe73f1fa38784b23f \
             2>&1 | while IFS= read -r l; do echo "$(date +%s) $l"; done | tee "$AMD_CI_WORK/out/artifacts/driver.log"
           rc=${PIPESTATUS[0]}
