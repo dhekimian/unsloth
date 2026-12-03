@@ -1,0 +1,161 @@
+name: "AMD CI r25 (gfx1151, Zen 5): Studio sd.cpp pin u0c69df2 vs ue027360, installed by Studio's installer, Vulkan, FLUX.2 klein"
+
+# One probe per OS. A = unslothai/unsloth f141d37bd6 (Studio main, pin master-982-0518b34-u0c69df2), B = A +
+# installer_pin.diff (pin master-982-0518b34-ue027360). Each arm installs with studio/install_sd_cpp_prebuilt.py
+# --accelerator vulkan into its own dir, then FLUX.2 klein 4B Q4_K_M, whole-image VAE tile at 1024/1536/2048, order
+# A,B,B,A; extra on B: whole tile vs 1024 px tiles at 1536/2048. No tokens or secrets: secret-looking env vars are
+# dropped, downloads are anonymous from public repos.
+
+on:
+  push:
+    branches: [amd-ci-r25-sdpin]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux:
+    name: "r25 sd.cpp pin A/B on Linux RADV (exclusive GPU)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 200
+    concurrency:
+      group: amd-ci-gfx1151-gpu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          source amd_ci/lib/preamble.sh "r25-sdpin-lnx"
+
+      - name: Host gate
+        run: |
+          set +e
+          python3 amd_ci/lib/gate.py --no-torch --out "$AMD_CI_WORK/out/host.json"
+          echo "AMD_CI_PY=$(command -v python3)" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: "sd.cpp pin A/B via Studio installer (Vulkan RADV)"
+        timeout-minutes: 170
+        run: |
+          set +e
+          mkdir -p "$AMD_CI_WORK/out/sdpin"
+          lscpu > "$AMD_CI_WORK/out/sdpin/lscpu.txt" 2>&1
+          timeout 9900 "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/amd_ci/probes/sdpin/sdpin_probe.py" \
+            --unsloth-sha f141d37bd6360905225d6b1b23be58f973a42194 \
+            --work "$AMD_CI_WORK/sdpin" --out "$AMD_CI_WORK/out/sdpin/sdpin_linux.json" --budget-min 140 \
+            > "$AMD_CI_WORK/out/sdpin/sdpin.log" 2>&1
+          echo "probe rc=$?"
+          tail -60 "$AMD_CI_WORK/out/sdpin/sdpin.log"
+          cp "$AMD_CI_WORK"/sdpin/runs/*.log "$AMD_CI_WORK"/sdpin/runs/*.png "$AMD_CI_WORK/out/sdpin/" 2>/dev/null
+          cp "$AMD_CI_WORK"/sdpin/setup.log "$AMD_CI_WORK/out/sdpin/" 2>/dev/null
+          exit 0
+
+      - name: Stop anything this job started
+        if: always()
+        run: |
+          set +e
+          for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            [ "$pid" = "$$" ] && continue
+            cwd=$(readlink "$d/cwd" 2>/dev/null)
+            case "$cwd" in
+              "$AMD_CI_WORK"*) echo "stopping pid $pid (cwd $cwd)"; kill "$pid" 2>/dev/null ;;
+            esac
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r25-sdpin-linux
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
+
+  windows:
+    name: "r25 sd.cpp pin A/B on Windows (non-Docker)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 240
+    concurrency:
+      group: amd-ci-strix-halo-windows-gpu
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "r25-sdpin-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) {
+            Write-Host "FATAL: no system Python found at any known location."
+            exit 1
+          }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Host gate
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:AMD_CI_PY "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --no-torch `
+            --require windows --out "$env:AMD_CI_WORK\out\host.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stop orphans of earlier runs
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK, $env:RUNNER_TEMP) | Where-Object { $_ -and $_.Length -gt 3 }
+          $orphans = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $orphans | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "orphans stopped: $($orphans.Count)"
+
+      - name: "sd.cpp pin A/B via Studio installer (Vulkan, AMD Windows driver)"
+        timeout-minutes: 200
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out\sdpin" | Out-Null
+          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\amd_ci\probes\sdpin\sdpin_probe.py" `
+            --unsloth-sha f141d37bd6360905225d6b1b23be58f973a42194 `
+            --work "$env:AMD_CI_WORK\sdpin" --out "$env:AMD_CI_WORK\out\sdpin\sdpin_windows.json" --budget-min 170 *>&1 |
+            Tee-Object -FilePath "$env:AMD_CI_WORK\out\sdpin\sdpin.log" | Select-Object -Last 60 | Out-String | Write-Host
+          Write-Host "probe exit $LASTEXITCODE"
+          Get-ChildItem -Path "$env:AMD_CI_WORK\sdpin\runs" -Include *.log,*.png -Recurse -ErrorAction SilentlyContinue |
+            Copy-Item -Destination "$env:AMD_CI_WORK\out\sdpin" -ErrorAction SilentlyContinue
+          Copy-Item -Path "$env:AMD_CI_WORK\sdpin\setup.log" -Destination "$env:AMD_CI_WORK\out\sdpin" -ErrorAction SilentlyContinue
+          exit 0
+
+      - name: Stop leftover child processes
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $roots = @($env:AMD_CI_WORK) | Where-Object { $_ -and $_.Length -gt 3 }
+          $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path
+            $_.Id -ne $PID -and $p -and @($roots | Where-Object { $p -like "$_*" }).Count -gt 0 })
+          $left | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "stopped: $($left.Count)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r25-sdpin-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
