@@ -1,0 +1,1615 @@
+{
+ "name": "amdeng_ltx_linux:amd-gfx1151-linux-1",
+ "description": "plan.py VM amd-gfx1151-linux-1 (amd:gfx1151-linux)",
+ "defaults": {},
+ "cells": [
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 1,
+   "warmup": 0,
+   "options": {
+    "transformer_quant": "none",
+    "text_encoder_quant": "none",
+    "generate": {},
+    "speed_mode": "default",
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 0,
+     "order": "trial",
+     "aa_of": null,
+     "label": "s_bf16_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "trial",
+     "format": "bf16",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "trial__amd-gfx1151-linux-1",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "none",
+    "text_encoder_quant": "none",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_bf16_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "bf16",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_auto__k1p0",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "none",
+    "text_encoder_quant": "none",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "server_env": {
+     "UNSLOTH_VIDEO_BATCH": "force",
+     "UNSLOTH_VIDEO_BATCH_MAX": "4"
+    },
+    "tier_label": "non-default tier: Auto + UNSLOTH_VIDEO_BATCH=force, max 4",
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_bf16_autoforce",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "bf16",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_autoforce__k1p1",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "fp8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_fp8_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "fp8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "fp8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_auto__k1p2",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "fp8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "server_env": {
+     "UNSLOTH_VIDEO_BATCH": "force",
+     "UNSLOTH_VIDEO_BATCH_MAX": "4"
+    },
+    "tier_label": "non-default tier: Auto + UNSLOTH_VIDEO_BATCH=force, max 4",
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_fp8_autoforce",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "fp8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "fp8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_autoforce__k1p3",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "int8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_int8_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "int8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_auto__k1p4",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "int8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "server_env": {
+     "UNSLOTH_VIDEO_BATCH": "force",
+     "UNSLOTH_VIDEO_BATCH_MAX": "4"
+    },
+    "tier_label": "non-default tier: Auto + UNSLOTH_VIDEO_BATCH=force, max 4",
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_int8_autoforce",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "int8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_autoforce__k1p5",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "blineui",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "ltx-2.5",
+    "files": {
+     "dit": "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+     "te": "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+     "vae": "ltx-2.5-video-vae-bf16.safetensors",
+     "audio_vae": "ltx-2.5-audio-vae-bf16.safetensors",
+     "upscaler": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    },
+    "sampler": "euler_ancestral",
+    "cache_bust": "sampler",
+    "template": "video_ltx2_5_t2v.json",
+    "concurrency_timeout_s": 2400,
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "c_bf16",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "bf16",
+     "tier": null
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_bf16__k1p6",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "blineui",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "ltx-2.5",
+    "files": {
+     "dit": "ltx-2.5-22b-distilled-transformer-bline-int8-convrot.safetensors",
+     "te": "gemma4-12b-with-proj-ltx-2.5-bline-int8-convrot.safetensors",
+     "vae": "ltx-2.5-video-vae-bf16.safetensors",
+     "audio_vae": "ltx-2.5-audio-vae-bf16.safetensors",
+     "upscaler": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    },
+    "sampler": "euler_ancestral",
+    "cache_bust": "sampler",
+    "template": "video_ltx2_5_t2v.json",
+    "concurrency_timeout_s": 2400,
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 4,
+    "requests": 4,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "c_int8",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": null
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "variant": "int8",
+   "card": "ltx-2.5",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_int8__k1p7",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "none",
+    "text_encoder_quant": "none",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_bf16_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "bf16",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p0",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "fp8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_fp8_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "fp8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "fp8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p1",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "int8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_int8_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "int8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p2",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "blineui",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "ltx-2.5",
+    "files": {
+     "dit": "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+     "te": "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+     "vae": "ltx-2.5-video-vae-bf16.safetensors",
+     "audio_vae": "ltx-2.5-audio-vae-bf16.safetensors",
+     "upscaler": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    },
+    "sampler": "euler_ancestral",
+    "cache_bust": "sampler",
+    "template": "video_ltx2_5_t2v.json",
+    "concurrency_timeout_s": 2400,
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "c_bf16",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "bf16",
+     "tier": null
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p3",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "blineui",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "ltx-2.5",
+    "files": {
+     "dit": "ltx-2.5-22b-distilled-transformer-bline-int8-convrot.safetensors",
+     "te": "gemma4-12b-with-proj-ltx-2.5-bline-int8-convrot.safetensors",
+     "vae": "ltx-2.5-video-vae-bf16.safetensors",
+     "audio_vae": "ltx-2.5-audio-vae-bf16.safetensors",
+     "upscaler": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    },
+    "sampler": "euler_ancestral",
+    "cache_bust": "sampler",
+    "template": "video_ltx2_5_t2v.json",
+    "concurrency_timeout_s": 2400,
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "c_int8",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": null
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "variant": "int8",
+   "card": "ltx-2.5",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p4",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "blineui",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "ltx-2.5",
+    "files": {
+     "dit": "ltx-2.5-22b-distilled-transformer-bline-int8-convrot.safetensors",
+     "te": "gemma4-12b-with-proj-ltx-2.5-bline-int8-convrot.safetensors",
+     "vae": "ltx-2.5-video-vae-bf16.safetensors",
+     "audio_vae": "ltx-2.5-audio-vae-bf16.safetensors",
+     "upscaler": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    },
+    "sampler": "euler_ancestral",
+    "cache_bust": "sampler",
+    "template": "video_ltx2_5_t2v.json",
+    "concurrency_timeout_s": 2400,
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p4",
+     "label": "c_int8",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": null
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "variant": "int8",
+   "card": "ltx-2.5",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p5",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "blineui",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "ltx-2.5",
+    "files": {
+     "dit": "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+     "te": "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+     "vae": "ltx-2.5-video-vae-bf16.safetensors",
+     "audio_vae": "ltx-2.5-audio-vae-bf16.safetensors",
+     "upscaler": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    },
+    "sampler": "euler_ancestral",
+    "cache_bust": "sampler",
+    "template": "video_ltx2_5_t2v.json",
+    "concurrency_timeout_s": 2400,
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p3",
+     "label": "c_bf16",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "bf16",
+     "tier": null
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p6",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "int8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p2",
+     "label": "s_int8_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "int8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p7",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "fp8",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p1",
+     "label": "s_fp8_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "fp8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "fp8",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p8",
+   "family": "ltx-2.5"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "video",
+   "width": 768,
+   "height": 512,
+   "steps": 8,
+   "guidance": 1.0,
+   "negative_prompt": "pc game, console game, video game, cartoon, childish, ugly",
+   "prompts": "video_3",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "none",
+    "text_encoder_quant": "none",
+    "generate": {},
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_model_upstream": "Lightricks/LTX-2.5-Diffusers",
+    "size_override": {
+     "width": 768,
+     "height": 512,
+     "template": [
+      1280,
+      704
+     ]
+    },
+    "frames_override": {
+     "frames": 33,
+     "template": 121
+    },
+    "concurrency": 1,
+    "requests": 1,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-linux",
+     "vm_id": "amd-gfx1151-linux-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p0",
+     "label": "s_bf16_auto",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "purpose": "timing",
+     "format": "bf16",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "frames": 33,
+   "fps": 24,
+   "model": "unsloth/LTX-2.5-FP8",
+   "variant": "bf16",
+   "card": "ltx-2.5",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p9",
+   "family": "ltx-2.5"
+  }
+ ],
+ "plan_vm": {
+  "vm_id": "amd-gfx1151-linux-1",
+  "target": "amd:gfx1151-linux",
+  "purpose": "timing"
+ },
+ "downloads": {
+  "ltx-2.5-22b-distilled-transformer-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+   "sha256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+    "sha256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+   "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+    "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-video-vae-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-video-vae-bf16.safetensors",
+   "sha256": "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "vae/ltx-2.5-video-vae-bf16.safetensors",
+    "sha256": "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-audio-vae-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-audio-vae-bf16.safetensors",
+   "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "vae/ltx-2.5-audio-vae-bf16.safetensors",
+    "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+   "sha256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+    "sha256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-22b-distilled-transformer-bline-int8-convrot.safetensors": {
+   "repo": "Lightricks/LTX-2.5",
+   "file": "diffusion_models/ltx-2.5-22b-distilled-transformer-bline-int8-convrot.safetensors",
+   "official_repo": "Lightricks/LTX-2.5"
+  },
+  "gemma4-12b-with-proj-ltx-2.5-bline-int8-convrot.safetensors": {
+   "repo": "Lightricks/LTX-2.5",
+   "file": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bline-int8-convrot.safetensors",
+   "official_repo": "Lightricks/LTX-2.5"
+  },
+  "flux3-image-klein-bf16.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "diffusion_models/flux3-image-klein-bf16.safetensors",
+   "sha256": "c3e9813cdd049c831c836b2e9db61150e49a93fc1a4c63b256494642fee0bd7c",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "diffusion_models/flux3-image-klein-bf16.safetensors",
+    "sha256": "c3e9813cdd049c831c836b2e9db61150e49a93fc1a4c63b256494642fee0bd7c"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "flux3-image-klein-int8-convrot.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+   "sha256": "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+    "sha256": "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "qwen3vl_4b_bf16.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "text_encoders/qwen3vl_4b_bf16.safetensors",
+   "sha256": "f0b24fc5c8d7c0ea6ca909da14c20af5cac53f22506be942c6c956f838b9630f",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "text_encoders/qwen3vl_4b_bf16.safetensors",
+    "sha256": "f0b24fc5c8d7c0ea6ca909da14c20af5cac53f22506be942c6c956f838b9630f"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "qwen3vl_4b_int8_convrot.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+   "sha256": "32de113cbf8282b02cbff0794b637b9d6676da09314a1db5a30bcea9bf4ee01c",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+    "sha256": "32de113cbf8282b02cbff0794b637b9d6676da09314a1db5a30bcea9bf4ee01c"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "flux2-vae.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "vae/flux2-vae.safetensors",
+   "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "vae/flux2-vae.safetensors",
+    "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  }
+ },
+ "prefetch": {
+  "unsloth/LTX-2.5-FP8:*": {
+   "repo": "unsloth/LTX-2.5-FP8",
+   "file": null,
+   "alt_repo": "unsloth/LTX-2.5-FP8",
+   "ignore_patterns": [
+    "transformer/diffusion_pytorch_model-*.safetensors",
+    "LTX-2.5-FP8.safetensors",
+    "LTX-2.5-INT8.safetensors",
+    "samples/*"
+   ]
+  },
+  "unsloth/LTX-2.5-FP8:LTX-2.5-INT8-ConvRot.safetensors": {
+   "repo": "unsloth/LTX-2.5-FP8",
+   "file": "LTX-2.5-INT8-ConvRot.safetensors"
+  },
+  "unsloth/LTX-2.5-FP8:LTX-2.5-text_encoder-INT8-ConvRot.safetensors": {
+   "repo": "unsloth/LTX-2.5-FP8",
+   "file": "LTX-2.5-text_encoder-INT8-ConvRot.safetensors"
+  }
+ },
+ "comparisons": [
+  {
+   "id": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+   "family": "ltx-2.5",
+   "target": "amd:gfx1151-linux",
+   "budget_gib": null,
+   "disk_gib": 400.0,
+   "purpose": "timing",
+   "arms": [
+    "s_bf16_auto",
+    "s_fp8_auto",
+    "s_int8_auto",
+    "c_bf16",
+    "c_int8"
+   ],
+   "runs": {
+    "s_bf16_auto": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p0",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p9"
+    ],
+    "s_fp8_auto": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p1",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p8"
+    ],
+    "s_int8_auto": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p2",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p7"
+    ],
+    "c_bf16": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p3",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p6"
+    ],
+    "c_int8": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p4",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p5"
+    ]
+   },
+   "order": [
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p0",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p1",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p2",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p3",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p4",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p5",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p6",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p7",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p8",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p9"
+   ],
+   "aa_pairs": [
+    [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p4",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p5"
+    ],
+    [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p3",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p6"
+    ],
+    [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p2",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p7"
+    ],
+    [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p1",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p8"
+    ],
+    [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p0",
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p9"
+    ]
+   ],
+   "valid_if": "same vm_id and lane; SM clocks within 3% between the paired runs",
+   "est_min": 58.1,
+   "concurrency": 1,
+   "prefetch": [
+    "unsloth/LTX-2.5-FP8:*",
+    "unsloth/LTX-2.5-FP8:LTX-2.5-INT8-ConvRot.safetensors",
+    "unsloth/LTX-2.5-FP8:LTX-2.5-text_encoder-INT8-ConvRot.safetensors"
+   ],
+   "parity_pairs": [],
+   "vm_id": "amd-gfx1151-linux-1",
+   "lane": 0
+  },
+  {
+   "id": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+   "family": "ltx-2.5",
+   "target": "amd:gfx1151-linux",
+   "budget_gib": null,
+   "disk_gib": 400.0,
+   "purpose": "timing",
+   "arms": [
+    "s_bf16_auto",
+    "s_bf16_autoforce",
+    "s_fp8_auto",
+    "s_fp8_autoforce",
+    "s_int8_auto",
+    "s_int8_autoforce",
+    "c_bf16",
+    "c_int8"
+   ],
+   "runs": {
+    "s_bf16_auto": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_auto__k1p0"
+    ],
+    "s_bf16_autoforce": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_autoforce__k1p1"
+    ],
+    "s_fp8_auto": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_auto__k1p2"
+    ],
+    "s_fp8_autoforce": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_autoforce__k1p3"
+    ],
+    "s_int8_auto": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_auto__k1p4"
+    ],
+    "s_int8_autoforce": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_autoforce__k1p5"
+    ],
+    "c_bf16": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_bf16__k1p6"
+    ],
+    "c_int8": [
+     "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_int8__k1p7"
+    ]
+   },
+   "order": [
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_auto__k1p0",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_autoforce__k1p1",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_auto__k1p2",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_autoforce__k1p3",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_auto__k1p4",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_autoforce__k1p5",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_bf16__k1p6",
+    "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_int8__k1p7"
+   ],
+   "aa_pairs": [],
+   "valid_if": "same vm_id and lane; SM clocks within 3% between the paired runs",
+   "est_min": 132.1,
+   "concurrency": 4,
+   "prefetch": [
+    "unsloth/LTX-2.5-FP8:*",
+    "unsloth/LTX-2.5-FP8:LTX-2.5-INT8-ConvRot.safetensors",
+    "unsloth/LTX-2.5-FP8:LTX-2.5-text_encoder-INT8-ConvRot.safetensors"
+   ],
+   "parity_pairs": [],
+   "vm_id": "amd-gfx1151-linux-1",
+   "lane": 0
+  }
+ ],
+ "revisions": {
+  "unsloth_sha": "fd720e9ceec506fa3e3b71d4f4c8042a0dfce117",
+  "zoo_sha": "7bd8757908aa6baeff02fee20bbb133171b5496a",
+  "bline_ref": "v0.47.1"
+ }
+}

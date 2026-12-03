@@ -1,0 +1,234 @@
+{
+ "vm": {
+  "vm_id": "amd-gfx1151-linux-1",
+  "target": "amd:gfx1151-linux",
+  "kind": "amd",
+  "gpu": "gfx1151",
+  "lanes": 1,
+  "lane_mode": "single",
+  "lane_mode_effective": "single",
+  "purpose": "timing",
+  "exclusive": false,
+  "account": null,
+  "comparisons": [
+   "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+   "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1"
+  ],
+  "slots": [
+   [
+    {
+     "tag": "trial__amd-gfx1151-linux-1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": false,
+     "comparison": null,
+     "est_min": 5.91,
+     "trial": true
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 11.82
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_bf16_autoforce__k1p1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 11.82
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_auto__k1p2",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 14.74
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_fp8_autoforce__k1p3",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 14.74
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_auto__k1p4",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 23.2
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__s_int8_autoforce__k1p5",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 23.2
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_bf16__k1p6",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 11.32
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4__c_int8__k1p7",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c4",
+     "est_min": 21.3
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p0",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 4.18
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p1",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 6.39
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p2",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 8.34
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p3",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 3.68
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p4",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 6.44
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_int8__k1p5",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 6.44
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__c_bf16__k1p6",
+     "lane": 0,
+     "stack": "blineui",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 3.68
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_int8_auto__k1p7",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 8.34
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_fp8_auto__k1p8",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 6.39
+    }
+   ],
+   [
+    {
+     "tag": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1__s_bf16_auto__k1p9",
+     "lane": 0,
+     "stack": "studio",
+     "timed": true,
+     "family": "ltx-2.5",
+     "comparison": "ltx-2-5_amd-gfx1151-linux_f33_s768x512_c1",
+     "est_min": 4.18
+    }
+   ]
+  ],
+  "est_min": 256.1,
+  "est_cu": 0.0
+ },
+ "base_sha": "fd720e9ceec506fa3e3b71d4f4c8042a0dfce117",
+ "bline_ref": "v0.47.1",
+ "branch": "amd-ci-dbench-amdeng-ltx-linux-linux-1"
+}
