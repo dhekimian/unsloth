@@ -1,0 +1,571 @@
+{
+ "name": "amdeng_smoke_windows:amd-gfx1151-windows-1",
+ "description": "plan.py VM amd-gfx1151-windows-1 (amd:gfx1151-windows)",
+ "defaults": {},
+ "cells": [
+  {
+   "backend": "studio_http",
+   "kind": "image",
+   "width": 1024,
+   "height": 1024,
+   "steps": 16,
+   "guidance": 1.0,
+   "prompts": "image_24",
+   "n": 1,
+   "warmup": 0,
+   "options": {
+    "transformer_quant": "int8",
+    "precision_on": {
+     "T4": {
+      "text_encoder": {
+       "weights": "fp16",
+       "compute": "fp16",
+       "evidence": "Studio on a T4 (Colab T4, unsloth 8b7cde79eb, val_nov21): 'diffusion.flux3: text_encoder keeps 8.99 GiB of bfloat16 weights as stored and computes in float16 (manual cast)' and 'diffusion.precision: automatic int8 ConvRot text encoder not used; keeping the dense bf16 encoder' (the encoders are streamed under the group offload a 15 GB card takes); the backend reports the loaded text encoder and VAE as float16"
+      },
+      "vae": {
+       "weights": "fp16",
+       "compute": "fp16",
+       "evidence": "fp16-only card: no bf16 VAE (backend report float16)"
+      }
+     }
+    },
+    "generate": {},
+    "studio_scheduler_map": {
+     "FlowMatchEulerDiscreteScheduler": [
+      "euler",
+      "simple"
+     ]
+    },
+    "speed_mode": "default",
+    "studio_accounts": "per_client",
+    "studio_model_upstream": "black-forest-labs/flux-3-image-klein",
+    "target": {
+     "name": "amd:gfx1151-windows",
+     "vm_id": "amd-gfx1151-windows-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 0,
+     "order": "trial",
+     "aa_of": null,
+     "label": "s_int8_auto",
+     "comparison": "flux-3-klein_amd-gfx1151-windows_c4",
+     "purpose": "trial",
+     "format": "int8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "model": "unsloth/flux-3-image-klein",
+   "variant": "int8",
+   "card": "flux.3-klein",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "trial__amd-gfx1151-windows-1",
+   "family": "flux.3-klein"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "image",
+   "width": 1024,
+   "height": 1024,
+   "steps": 16,
+   "guidance": 1.0,
+   "prompts": "image_24",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "int8",
+    "precision_on": {
+     "T4": {
+      "text_encoder": {
+       "weights": "fp16",
+       "compute": "fp16",
+       "evidence": "Studio on a T4 (Colab T4, unsloth 8b7cde79eb, val_nov21): 'diffusion.flux3: text_encoder keeps 8.99 GiB of bfloat16 weights as stored and computes in float16 (manual cast)' and 'diffusion.precision: automatic int8 ConvRot text encoder not used; keeping the dense bf16 encoder' (the encoders are streamed under the group offload a 15 GB card takes); the backend reports the loaded text encoder and VAE as float16"
+      },
+      "vae": {
+       "weights": "fp16",
+       "compute": "fp16",
+       "evidence": "fp16-only card: no bf16 VAE (backend report float16)"
+      }
+     }
+    },
+    "generate": {},
+    "studio_scheduler_map": {
+     "FlowMatchEulerDiscreteScheduler": [
+      "euler",
+      "simple"
+     ]
+    },
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_accounts": "per_client",
+    "expect_batching": true,
+    "studio_model_upstream": "black-forest-labs/flux-3-image-klein",
+    "concurrency": 4,
+    "requests": 8,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-windows",
+     "vm_id": "amd-gfx1151-windows-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_int8_auto",
+     "comparison": "flux-3-klein_amd-gfx1151-windows_c4",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "model": "unsloth/flux-3-image-klein",
+   "variant": "int8",
+   "card": "flux.3-klein",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "flux-3-klein_amd-gfx1151-windows_c4__s_int8_auto__k1p0",
+   "family": "flux.3-klein"
+  },
+  {
+   "backend": "blineui",
+   "kind": "image",
+   "width": 1024,
+   "height": 1024,
+   "steps": 16,
+   "guidance": 1.0,
+   "prompts": "image_24",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "flux3-klein",
+    "files": {
+     "dit": "flux3-image-klein-int8-convrot.safetensors",
+     "te": "qwen3vl_4b_int8_convrot.safetensors",
+     "vae": "flux2-vae.safetensors"
+    },
+    "sampler": "euler",
+    "scheduler": "simple",
+    "shift": 2.772589,
+    "cache_bust": "sampler",
+    "template": "image_flux3_klein_distilled_t2i.json",
+    "concurrency_timeout_s": 2400,
+    "concurrency": 4,
+    "requests": 8,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-windows",
+     "vm_id": "amd-gfx1151-windows-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "c_int8",
+     "comparison": "flux-3-klein_amd-gfx1151-windows_c4",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": null
+    }
+   },
+   "env": {},
+   "variant": "int8",
+   "card": "flux.3-klein",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "flux-3-klein_amd-gfx1151-windows_c4__c_int8__k1p1",
+   "family": "flux.3-klein"
+  },
+  {
+   "backend": "studio_http",
+   "kind": "image",
+   "width": 1024,
+   "height": 1024,
+   "steps": 16,
+   "guidance": 1.0,
+   "prompts": "image_24",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "transformer_quant": "int8",
+    "precision_on": {
+     "T4": {
+      "text_encoder": {
+       "weights": "fp16",
+       "compute": "fp16",
+       "evidence": "Studio on a T4 (Colab T4, unsloth 8b7cde79eb, val_nov21): 'diffusion.flux3: text_encoder keeps 8.99 GiB of bfloat16 weights as stored and computes in float16 (manual cast)' and 'diffusion.precision: automatic int8 ConvRot text encoder not used; keeping the dense bf16 encoder' (the encoders are streamed under the group offload a 15 GB card takes); the backend reports the loaded text encoder and VAE as float16"
+      },
+      "vae": {
+       "weights": "fp16",
+       "compute": "fp16",
+       "evidence": "fp16-only card: no bf16 VAE (backend report float16)"
+      }
+     }
+    },
+    "generate": {},
+    "studio_scheduler_map": {
+     "FlowMatchEulerDiscreteScheduler": [
+      "euler",
+      "simple"
+     ]
+    },
+    "speed_mode": "default",
+    "concurrency_timeout_s": 2400,
+    "studio_accounts": "per_client",
+    "expect_batching": true,
+    "studio_model_upstream": "black-forest-labs/flux-3-image-klein",
+    "concurrency": 1,
+    "requests": 5,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-windows",
+     "vm_id": "amd-gfx1151-windows-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "studio",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "s_int8_auto",
+     "comparison": "flux-3-klein_amd-gfx1151-windows_c1",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": "default"
+    }
+   },
+   "env": {},
+   "model": "unsloth/flux-3-image-klein",
+   "variant": "int8",
+   "card": "flux.3-klein",
+   "venv": {
+    "profile": "studio"
+   },
+   "short_n": 0,
+   "tag": "flux-3-klein_amd-gfx1151-windows_c1__s_int8_auto__k1p0",
+   "family": "flux.3-klein"
+  },
+  {
+   "backend": "blineui",
+   "kind": "image",
+   "width": 1024,
+   "height": 1024,
+   "steps": 16,
+   "guidance": 1.0,
+   "prompts": "image_24",
+   "n": 2,
+   "warmup": 1,
+   "options": {
+    "family": "flux3-klein",
+    "files": {
+     "dit": "flux3-image-klein-int8-convrot.safetensors",
+     "te": "qwen3vl_4b_int8_convrot.safetensors",
+     "vae": "flux2-vae.safetensors"
+    },
+    "sampler": "euler",
+    "scheduler": "simple",
+    "shift": 2.772589,
+    "cache_bust": "sampler",
+    "template": "image_flux3_klein_distilled_t2i.json",
+    "concurrency_timeout_s": 2400,
+    "concurrency": 1,
+    "requests": 5,
+    "concurrency_warmup_rounds": 1,
+    "target": {
+     "name": "amd:gfx1151-windows",
+     "vm_id": "amd-gfx1151-windows-1",
+     "lane": null,
+     "account": null,
+     "simulated_budget_gib": null,
+     "concurrent_with": null
+    },
+    "arm": {
+     "stack": "blineui",
+     "block": 1,
+     "order": "ABBA",
+     "aa_of": null,
+     "label": "c_int8",
+     "comparison": "flux-3-klein_amd-gfx1151-windows_c1",
+     "purpose": "timing",
+     "format": "int8",
+     "tier": null
+    }
+   },
+   "env": {},
+   "variant": "int8",
+   "card": "flux.3-klein",
+   "venv": "bench",
+   "short_n": 0,
+   "tag": "flux-3-klein_amd-gfx1151-windows_c1__c_int8__k1p1",
+   "family": "flux.3-klein"
+  }
+ ],
+ "plan_vm": {
+  "vm_id": "amd-gfx1151-windows-1",
+  "target": "amd:gfx1151-windows",
+  "purpose": "timing"
+ },
+ "downloads": {
+  "flux3-image-klein-int8-convrot.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+   "sha256": "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+    "sha256": "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "qwen3vl_4b_int8_convrot.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+   "sha256": "32de113cbf8282b02cbff0794b637b9d6676da09314a1db5a30bcea9bf4ee01c",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+    "sha256": "32de113cbf8282b02cbff0794b637b9d6676da09314a1db5a30bcea9bf4ee01c"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "flux2-vae.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "vae/flux2-vae.safetensors",
+   "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "vae/flux2-vae.safetensors",
+    "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "flux3-image-klein-bf16.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "diffusion_models/flux3-image-klein-bf16.safetensors",
+   "sha256": "c3e9813cdd049c831c836b2e9db61150e49a93fc1a4c63b256494642fee0bd7c",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "diffusion_models/flux3-image-klein-bf16.safetensors",
+    "sha256": "c3e9813cdd049c831c836b2e9db61150e49a93fc1a4c63b256494642fee0bd7c"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "qwen3vl_4b_bf16.safetensors": {
+   "repo": "ml-resources/flux-3-image-klein-bline",
+   "file": "text_encoders/qwen3vl_4b_bf16.safetensors",
+   "sha256": "f0b24fc5c8d7c0ea6ca909da14c20af5cac53f22506be942c6c956f838b9630f",
+   "mirror": true,
+   "official": {
+    "repo": "black-forest-labs/flux-3-image-klein-bline",
+    "file": "text_encoders/qwen3vl_4b_bf16.safetensors",
+    "sha256": "f0b24fc5c8d7c0ea6ca909da14c20af5cac53f22506be942c6c956f838b9630f"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-22b-distilled-transformer-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+   "sha256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+    "sha256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+   "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+    "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-video-vae-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-video-vae-bf16.safetensors",
+   "sha256": "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "vae/ltx-2.5-video-vae-bf16.safetensors",
+    "sha256": "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-audio-vae-bf16.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-audio-vae-bf16.safetensors",
+   "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "vae/ltx-2.5-audio-vae-bf16.safetensors",
+    "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  },
+  "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors": {
+   "repo": "yuvraj108c/LTX-2.5",
+   "file": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+   "sha256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8",
+   "mirror": true,
+   "official": {
+    "repo": "Lightricks/LTX-2.5",
+    "file": "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+    "sha256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8"
+   },
+   "verify": {
+    "method": "sha256"
+   }
+  }
+ },
+ "prefetch": {
+  "unsloth/flux-3-image-klein:*": {
+   "repo": "unsloth/flux-3-image-klein",
+   "file": null,
+   "alt_repo": "unsloth/flux-3-image-klein-FP8",
+   "ignore_patterns": [
+    "transformer/*.safetensors",
+    "transformer/*.bin"
+   ]
+  },
+  "unsloth/flux-3-image-klein-FP8:flux-3-image-klein-INT8-ConvRot.safetensors": {
+   "repo": "unsloth/flux-3-image-klein-FP8",
+   "file": "flux-3-image-klein-INT8-ConvRot.safetensors"
+  },
+  "unsloth/flux-3-image-klein-FP8:flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors": {
+   "repo": "unsloth/flux-3-image-klein-FP8",
+   "file": "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+  }
+ },
+ "comparisons": [
+  {
+   "id": "flux-3-klein_amd-gfx1151-windows_c1",
+   "family": "flux.3-klein",
+   "target": "amd:gfx1151-windows",
+   "budget_gib": null,
+   "disk_gib": null,
+   "purpose": "timing",
+   "arms": [
+    "s_int8_auto",
+    "c_int8"
+   ],
+   "runs": {
+    "s_int8_auto": [
+     "flux-3-klein_amd-gfx1151-windows_c1__s_int8_auto__k1p0"
+    ],
+    "c_int8": [
+     "flux-3-klein_amd-gfx1151-windows_c1__c_int8__k1p1"
+    ]
+   },
+   "order": [
+    "flux-3-klein_amd-gfx1151-windows_c1__s_int8_auto__k1p0",
+    "flux-3-klein_amd-gfx1151-windows_c1__c_int8__k1p1"
+   ],
+   "aa_pairs": [],
+   "valid_if": "same vm_id and lane; SM clocks within 3% between the paired runs",
+   "est_min": 8.2,
+   "concurrency": 1,
+   "prefetch": [
+    "unsloth/flux-3-image-klein:*",
+    "unsloth/flux-3-image-klein-FP8:flux-3-image-klein-INT8-ConvRot.safetensors",
+    "unsloth/flux-3-image-klein-FP8:flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+   ],
+   "parity_pairs": [],
+   "vm_id": "amd-gfx1151-windows-1",
+   "lane": 0
+  },
+  {
+   "id": "flux-3-klein_amd-gfx1151-windows_c4",
+   "family": "flux.3-klein",
+   "target": "amd:gfx1151-windows",
+   "budget_gib": null,
+   "disk_gib": null,
+   "purpose": "timing",
+   "arms": [
+    "s_int8_auto",
+    "c_int8"
+   ],
+   "runs": {
+    "s_int8_auto": [
+     "flux-3-klein_amd-gfx1151-windows_c4__s_int8_auto__k1p0"
+    ],
+    "c_int8": [
+     "flux-3-klein_amd-gfx1151-windows_c4__c_int8__k1p1"
+    ]
+   },
+   "order": [
+    "flux-3-klein_amd-gfx1151-windows_c4__s_int8_auto__k1p0",
+    "flux-3-klein_amd-gfx1151-windows_c4__c_int8__k1p1"
+   ],
+   "aa_pairs": [],
+   "valid_if": "same vm_id and lane; SM clocks within 3% between the paired runs",
+   "est_min": 12.1,
+   "concurrency": 4,
+   "prefetch": [
+    "unsloth/flux-3-image-klein:*",
+    "unsloth/flux-3-image-klein-FP8:flux-3-image-klein-INT8-ConvRot.safetensors",
+    "unsloth/flux-3-image-klein-FP8:flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+   ],
+   "parity_pairs": [],
+   "vm_id": "amd-gfx1151-windows-1",
+   "lane": 0
+  }
+ ],
+ "revisions": {
+  "unsloth_sha": "fd720e9ceec506fa3e3b71d4f4c8042a0dfce117",
+  "zoo_sha": "7bd8757908aa6baeff02fee20bbb133171b5496a",
+  "bline_ref": "v0.47.1"
+ }
+}
