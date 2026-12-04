@@ -78,7 +78,7 @@ jobs:
           SP=$!
           export PIP_CONSTRAINT="$AMD_CI_WORK/constraints.txt"
           "$AMD_CI_PY" -u "$GITHUB_WORKSPACE/g565b/job.py" --skip-install --llama cpu --optim adamw_torch \
-            --u-sha 85d7936824e0829bbdfe36f49c7b3f61d4ada8a0 --z-sha 89eeb32e8e88044dd61edfc45a58166a37d34e97 --u-patch u_fused_lora.diff \
+            --u-sha 85d7936824e0829bbdfe36f49c7b3f61d4ada8a0 --z-sha 89eeb32e8e88044dd61edfc45a58166a37d34e97 --u-patch u_fused_lora.diff --z-patch z_qwen4_526.diff \
             --plan "M1_tf526_dense:dense:UD-IQ1_S:526:30:reload+ppl;M2_tf526_packed:packed:UD-IQ1_S:526:10:--no-export+--no-save" \
             2>&1 | while IFS= read -r l; do echo "$(date +%s) $l"; done | tee "$AMD_CI_WORK/out/artifacts/driver.log"
           rc=${PIPESTATUS[0]}

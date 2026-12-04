@@ -117,6 +117,9 @@ if args.u_patch:
 if args.z_patch:
     sh(f"git -C z_head apply {HERE}/{args.z_patch} && git -C z_head diff --stat")
 sh(f"{PY} -m pip install -q --no-deps --force-reinstall --no-cache-dir ./z_head ./u_head 2>&1 | tail -2", check=False)
+# Unpatched copies of the same commits: arms flagged `base` run them (PYTHONPATH first, own compile dir).
+sh("git clone -q u_head u_base && git -C u_base checkout -q -- . && git clone -q z_head z_base && git -C z_base checkout -q -- . "
+   "&& git -C u_base diff --stat && git -C z_base diff --stat")
 
 
 def fp(tree):
@@ -129,7 +132,7 @@ def fp(tree):
     return out
 
 
-S["fingerprints"] = {t: fp(t) for t in ("u_head", "z_head")}
+S["fingerprints"] = {t: fp(t) for t in ("u_head", "z_head", "u_base", "z_base")}
 sh("nvidia-smi --query-gpu=name,memory.total --format=csv; free -g; df -h / | tail -1; nproc", check=False)
 save()
 
@@ -163,8 +166,8 @@ sh(f"{PY} -c \"import json; rows=[json.loads(l) for l in open('{DATA}')][200:300
 save()
 
 
-def env_for(tag, extra=None):
-    e = dict(os.environ, PYTHONPATH=f"{J}/u_head:{J}/z_head", UNSLOTH_DISABLE_AUTO_UPDATES="1",
+def env_for(tag, extra=None, tree="head"):
+    e = dict(os.environ, PYTHONPATH=f"{J}/u_{tree}:{J}/z_{tree}", UNSLOTH_DISABLE_AUTO_UPDATES="1",
              UNSLOTH_COMPILE_LOCATION=f"{J}/cc_{tag}", UNSLOTH_LLAMA_CPP_PATH=f"{J}/lcpp")
     e.update(extra or {})
     return e
@@ -175,13 +178,13 @@ def dumpart(tag):
     save()
 
 
-def run_arm(tag, mode, quant, steps, flags, timeout=5400):
+def run_arm(tag, mode, quant, steps, flags, timeout=5400, tree="head"):
     g = fetch(quant)
     out = os.path.join(J, "runs", tag)
     shutil.rmtree(out, ignore_errors=True)
     rc, txt = sh(f"{PY} -u -W ignore {HERE}/arm.py --name {tag} --mode {mode} --repo {args.repo} --gguf-file {g['gguf']} --data {DATA} "
                  f"--out {out} --steps {steps} --targets {args.targets} --optim {args.optim} {flags}",
-                 env=env_for(tag), check=False, timeout=timeout)
+                 env=env_for(tag, tree=tree), check=False, timeout=timeout)
     try:
         r = json.load(open(os.path.join(out, "result.json")))
     except Exception as e:
@@ -243,7 +246,7 @@ for spec in [x for x in args.plan.split(";") if x]:
     for t in toks:
         if t.startswith("--"):
             flags.append(t)
-    out, r = run_arm(tag, mode, quant, int(steps), " ".join(flags))
+    out, r = run_arm(tag, mode, quant, int(steps), " ".join(flags), tree="base" if "base" in toks else "head")
     if "reload" in toks and r.get("status") == "OK":
         run_reload(tag, out)
     if "ppl" in toks:
@@ -263,6 +266,15 @@ if args.studio:
     except Exception as ex:
         S["arms"]["studio"] = {"status": "NO_RESULT", "error": repr(ex), "tail": txt[-4000:]}
     save()
+    loras = sorted(glob.glob(f"{J}/studio_home/outputs/**/*-lora-*.gguf", recursive=True))
+    bt.join()
+    if loras and build.get("rc") == 0:
+        ngl = "-ngl 999" if "CUDA=ON" in build.get("dev", "") else ""
+        rc, txt = sh(f"{J}/lcpp/build/bin/llama-completion -m {g['shards'][0]} --lora {loras[0]} {ngl} -n 32 --temp 0 -no-cnv -t $(nproc) "
+                     f"-p 'Explain in two sentences why the sky is blue.' 2>&1 | grep -vE '^llama_model_loader|^print_info|^load_tensors' | tail -12",
+                     check=False, timeout=1800)
+        S["arms"]["studio"]["llama_cpp_lora"] = {"file": os.path.basename(loras[0]), "rc": rc, "tail": txt[-2000:]}
+        save()
 
 S["wall_s"] = round(time.time() - T0)
 save()
