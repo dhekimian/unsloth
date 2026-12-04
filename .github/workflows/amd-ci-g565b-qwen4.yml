@@ -54,7 +54,7 @@ jobs:
           echo "torch==2.11.0+rocm7.13.0" > "$AMD_CI_WORK/constraints.txt"
           echo "torchvision==0.26.0+rocm7.13.0" >> "$AMD_CI_WORK/constraints.txt"
           $PIP $ROCM -c "$AMD_CI_WORK/constraints.txt" transformers==5.26.0 trl==1.19.0 peft==0.22.0 accelerate \
-            bitsandbytes "datasets>=4.7.0,<5.0.0" sentencepiece protobuf hf_xet einops msgspec regex "torchao>=0.16.0" \
+            bitsandbytes datasets sentencepiece protobuf hf_xet einops msgspec regex "torchao>=0.16.0" \
             cut_cross_entropy tyro psutil rich pydantic pyyaml json5 nest-asyncio structlog "typer<0.29" packaging \
             safetensors "huggingface_hub>=1.0" tokenizers pillow numpy "gguf>=0.19" 2>&1 | tail -5
           echo "AMD_CI_PY=$V/bin/python" >> "$GITHUB_ENV"
