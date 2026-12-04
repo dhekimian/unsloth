@@ -1,0 +1,104 @@
+name: "AMD CI (Windows): G564 grouped Triton MoE kernel correctness + microbench, gfx1151"
+
+# Zoo main's Triton grouped GEMM (the kernel the "many" / "few" classes route to) vs the per-expert loop, both against
+# an fp32 per-expert reference, forward and dX, at MoE layer shapes; plus the routing under auto and =1.
+# Shared GPU (no group): correctness is the gate; the timings are indicative only (a co-tenant can move them).
+# No tokens or secrets.
+
+on:
+  push:
+    branches: [amd-ci-g564-win]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  linux-control:
+    name: "G564 linux control (selector diagnosis)"
+    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
+    timeout-minutes: 10
+    env:
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - name: Report which machine answered
+        run: |
+          set +e
+          echo "control leg: the same selector with Linux in place of Windows"
+          echo "machine: $(uname -n)"
+
+  windows:
+    name: "G564 kernel probe on Windows (shared GPU)"
+    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Preamble
+        run: |
+          .\amd_ci\lib\preamble.ps1 -Name "g564-windows"
+
+      - name: Locate the system Python
+        run: |
+          $ErrorActionPreference = "Continue"
+          $found = $null
+          foreach ($c in @("C:\Program Files\Python312\python.exe",
+                           "C:\Program Files\Python311\python.exe",
+                           "C:\Program Files\Python310\python.exe")) {
+            if (Test-Path -LiteralPath $c) { $found = $c; break }
+          }
+          if ($null -eq $found) { Write-Host "FATAL: no system Python found."; exit 1 }
+          & $found --version
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$found"
+
+      - name: Environment
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\out" | Out-Null
+          & $env:AMD_CI_PY -m venv "$env:AMD_CI_WORK\venv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = "$env:AMD_CI_WORK\venv\Scripts\python.exe"
+          & $py -m pip install -q --upgrade pip
+          & $py -m pip install -q --index-url https://repo.amd.com/rocm/whl-multi-arch/ "torch[device-gfx1151]==2.11.0+rocm7.14.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m pip install -q "triton-windows<3.7" "transformers==5.18.0" "peft==0.22.0" "trl==1.19.0" accelerate datasets psutil packaging sentencepiece protobuf msgspec numpy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require rocm gpu --expect-arch gfx1151 `
+            --min-gpus 1 --out "$env:AMD_CI_WORK\out\host_torch.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
+          git clone -q https://github.com/unslothai/unsloth-zoo "$env:AMD_CI_WORK\z"
+          git -C "$env:AMD_CI_WORK\z" checkout -q 638fbda1273bee1fe26c1668a062fbbdc795c26c
+          git -C "$env:AMD_CI_WORK\z" log -1 --format="%H %s"
+          New-Item -ItemType Directory -Force -Path "$env:AMD_CI_WORK\stub\unsloth" | Out-Null
+          Set-Content -Path "$env:AMD_CI_WORK\stub\unsloth\__init__.py" -Value "" -Encoding ascii
+          & $py -c "import torch, triton, sys; print(torch.__version__, torch.version.hip, triton.__version__, torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))"
+
+      - name: Kernel probe (auto, then =1)
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:PYTHONPATH = "$env:AMD_CI_WORK\stub;$env:AMD_CI_WORK\z"
+          $env:UNSLOTH_IS_PRESENT = "1"
+          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\g564\kprobe.py" --out "$env:AMD_CI_WORK\out\kprobe_win_auto.json"
+          $rc1 = $LASTEXITCODE
+          $env:UNSLOTH_MOE_GROUPED_TRITON = "1"
+          & $env:AMD_CI_PY -u "$env:GITHUB_WORKSPACE\g564\kprobe.py" --out "$env:AMD_CI_WORK\out\kprobe_win_t1.json"
+          $rc2 = $LASTEXITCODE
+          Write-Host "rc auto=$rc1 t1=$rc2"
+          if ($rc1 -ne 0 -or $rc2 -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g564-windows
+          path: ${{ env.AMD_CI_WORK }}/out
+          retention-days: 7
+          if-no-files-found: warn
