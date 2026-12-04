@@ -1,0 +1,9 @@
+diff --git a/studio/backend/core/inference/diffusion_native_quant.py b/studio/backend/core/inference/diffusion_native_quant.py
+index 2f93ebf335..6b9f5cce53 100644
+--- a/studio/backend/core/inference/diffusion_native_quant.py
++++ b/studio/backend/core/inference/diffusion_native_quant.py
+@@ -1348,3 +1348,4 @@ def native_weight_error(linear: Any, scheme: str) -> Optional[float]:
+         return float((rec - ref).norm() / ref.norm().clamp(min = 1e-12))
+     except Exception:  # noqa: BLE001
+         return None
++
