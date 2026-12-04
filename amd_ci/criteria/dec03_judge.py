@@ -12,9 +12,13 @@ Item B (Z-Image pitch determinism) is a diagnosis: reported in the table, never 
 
 from __future__ import annotations
 
+import os
 import statistics as st
 
-TITLE = "gfx1151 dec03: Windows ROCm H3-Image VAE tile graphs (A) + Z-Image pitch determinism diagnosis (B)"
+# R9700 adaptation: the arch gate reads AMD_CI_EXPECT_ARCH (default gfx1151 = upstream behaviour).
+EXPECT_ARCH = os.environ.get("AMD_CI_EXPECT_ARCH", "gfx1151").strip() or "gfx1151"
+
+TITLE = f"{EXPECT_ARCH} dec03: Windows ROCm H3-Image VAE tile graphs (A) + Z-Image pitch determinism diagnosis (B)"
 MODE = "regression"
 NEEDS = ["gpu", "rocm", "exclusive_gpu", "windows", "nvidia", "multi_gpu"]
 
@@ -31,7 +35,7 @@ def _med(xs):
 def gates(obs: dict) -> list:
     h = obs.get("head") or {}
     env = h.get("env") or {}
-    out = [("gfx1151", str(env.get("arch") or "").startswith("gfx1151"), str(env.get("arch"))),
+    out = [(EXPECT_ARCH, str(env.get("arch") or "").startswith(EXPECT_ARCH), str(env.get("arch"))),
            ("both trees present", bool(h.get("trees_exist")) and all((h.get("trees_exist") or {}).values()),
             str(h.get("trees_exist")))]
     parts = str((h.get("args") or {}).get("parts") or "")

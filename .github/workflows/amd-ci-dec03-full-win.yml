@@ -1,5 +1,30 @@
-name: "AMD CI (Windows): validate PR 0"
+name: "AMD CI (Windows, R9700): validate PR 0"
 
+# R9700 ADAPTATION of oobabooga/unsloth branch amd-ci-dec03-full-win, commit
+# 64cd2573bbd597c30065a424e016349a36a49b33 (2026-12-03), file
+# .github/workflows/amd-ci-dec03-full-win.yml. Upstream targets the Strix Halo
+# (gfx1151, Radeon 8060S APU, unified memory) Windows boxes. This copy targets ONE
+# staging Windows 11 VM with a passed-through Radeon AI PRO R9700 (gfx1201, RDNA4,
+# discrete, 32 GB VRAM). Changes from upstream, and why:
+#   1. on: workflow_dispatch only (upstream also ran on push to its own branch).
+#   2. linux-control job removed: it selects [Linux, strix-halo], which no staging
+#      runner carries, so it would queue forever and keep the run open.
+#   3. runs-on: [self-hosted, Windows, devlab-dispatch, radeon-r9700] (was strix-halo).
+#   4. concurrency group renamed amd-ci-r9700-windows-gpu; there is one VM, so jobs
+#      are serial anyway, the group just makes the queueing explicit.
+#   5. job env: UNSLOTH_ROCM_GFX_ARCH=gfx1201 pins install.ps1's arch detection
+#      (it already maps "R9700" -> gfx1201 -> repo.amd.com/rocm/whl/gfx120X-all, so
+#      this only removes a guess); AMD_CI_EXPECT_ARCH=gfx1201 feeds the arch gate in
+#      amd_ci/criteria/dec03_judge.py (adapted copy reads it; default stays gfx1151).
+#   6. new step "ROCm SDK on PATH": prepends C:\ROCm\10.1.0\Scripts. The torch
+#      wheels bundle their own runtime, so this is for hipinfo/amd tools only.
+#   7. gate.py --expect-arch gfx1151 -> gfx1201.
+# Kept as upstream: shell: powershell (5.1 is on every Windows 11; pwsh 7 is also on
+# this VM but amd_ci/lib/lint_workflow.py E100 requires powershell), the probe,
+# the patch, PR "0" (= PATCH_BASE vs PATCH_BASE+vae.diff), all timeouts.
+# Needs the adapted amd_ci/lib/capability.py and amd_ci/criteria/dec03_judge.py
+# from this directory copied over the branch's amd_ci/.
+#
 # Generated from amd_ci/templates/workflow_windows.yml by scaffold.py --windows.
 #
 # The Windows half of the devlab-dispatch pool: four GMKtec NucBox EVO-X2 Strix
@@ -29,8 +54,6 @@ name: "AMD CI (Windows): validate PR 0"
 # Keep it, or reproduce it by pushing the same workflow twice.
 
 on:
-  push:
-    branches: [amd-ci-dec03-full-win]
   workflow_dispatch:
 
 permissions:
@@ -48,33 +71,20 @@ env:
 
 jobs:
 
-  linux-control:
-    name: "PR 0 linux control (selector diagnosis)"
-    runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
-    timeout-minutes: 10
-    env:
-      HIP_VISIBLE_DEVICES: ""
-      ROCR_VISIBLE_DEVICES: ""
-    steps:
-      - name: Report which machine answered
-        run: |
-          set +e
-          echo "control leg: the same selector with Linux in place of Windows"
-          echo "machine: $(uname -n)"
-          echo "If this job runs and the windows job stays queued, the Windows"
-          echo "selector matched no runner. If BOTH stay queued, the pool is busy."
-
   windows:
     name: "PR 0 on Windows (non-Docker)"
-    runs-on: [self-hosted, Windows, strix-halo, devlab-dispatch]
+    runs-on: [self-hosted, Windows, devlab-dispatch, radeon-r9700]
     timeout-minutes: 120
+    env:
+      UNSLOTH_ROCM_GFX_ARCH: gfx1201
+      AMD_CI_EXPECT_ARCH: gfx1201
     # Uncomment when the job actually measures the GPU. It is off by default
     # because the four Windows boxes are four separate machines with four separate
     # GPUs, so serialising all of them costs throughput for nothing; the labels
     # cannot pin one machine, so there is no finer group to ask for. `lint_workflow.py`
     # raises W101 if a step here touches GPU memory without a group.
     concurrency:
-      group: amd-ci-strix-halo-windows-gpu
+      group: amd-ci-r9700-windows-gpu
       cancel-in-progress: false
     defaults:
       run:
@@ -86,6 +96,16 @@ jobs:
       - name: Preamble
         run: |
           .\amd_ci\lib\preamble.ps1 -Name "pr0-windows"
+
+      - name: ROCm SDK on PATH
+        run: |
+          $rocm = "C:\ROCm\10.1.0\Scripts"
+          if (Test-Path -LiteralPath $rocm) {
+            Add-Content -Path $env:GITHUB_PATH -Value $rocm
+            Write-Host "added to PATH: $rocm"
+          } else {
+            Write-Host "WARNING: $rocm not found; continuing (torch wheels bundle their own runtime)"
+          }
 
       - name: Locate the system Python
         run: |
@@ -157,8 +177,8 @@ jobs:
           & $py -m pip install -q psutil
           & $py -c "import torch, diffusers, transformers; print('torch', torch.__version__, 'hip', torch.version.hip, 'diffusers', diffusers.__version__, 'transformers', transformers.__version__)"
           Add-Content -Path $env:GITHUB_ENV -Value "AMD_CI_PY=$py"
-          # With the Studio torch present the gate is meaningful; it EXITS 1 without ROCm on a gfx1151.
-          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require windows rocm gpu --expect-arch gfx1151 `
+          # With the Studio torch present the gate is meaningful; it EXITS 1 without ROCm on a gfx1201.
+          & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require windows rocm gpu --expect-arch gfx1201 `
             --out "$env:AMD_CI_WORK\out\host_rocm.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -136,6 +136,8 @@ class HostProfile:
 WINDOWS_VIDEO_CONTROLLER_ARCHS = {
     "8060S": "gfx1151",  # Radeon 8060S, Strix Halo
     "8050S": "gfx1151",  # Radeon 8050S, Strix Halo
+    # R9700 adaptation: the discrete RDNA4 card on the staging Windows VM.
+    "R9700": "gfx1201",  # Radeon AI PRO R9700, Navi 48, RDNA4
 }
 
 
