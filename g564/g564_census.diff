@@ -1,0 +1,73 @@
+diff --git a/unsloth_zoo/temporary_patches/moe_utils.py b/unsloth_zoo/temporary_patches/moe_utils.py
+index b438b75d5..3f5bf9166 100644
+--- a/unsloth_zoo/temporary_patches/moe_utils.py
++++ b/unsloth_zoo/temporary_patches/moe_utils.py
+@@ -711,6 +711,37 @@ _TRITON_GROUPED_MM_AUTO_ROWS_ROCM = {
+     (11, 5): {"lora": -1, "many": 0, "few": 0, "dw": 0, "dw_few": 0},
+ }
+ _TRITON_GROUPED_MM_CAPABILITY = {}
++# G564 measurement hook (not for shipping): UNSLOTH_G564_ROWS overrides this device's auto row table entry;
++# UNSLOTH_G564_CENSUS=<path> dumps the classes consulted and the eager calls per (class, E, K, N) at exit.
++_G564_POLICY = {}
++_G564_CALLS = {}
++
++
++def _g564_count(kind, E, K, N, M, limit):
++    key = f"{kind} E={E} K={K} N={N} limit={limit}"
++    c = _G564_CALLS.setdefault(key, [0, 0, 0])
++    c[0] += 1; c[1] += int(M); c[2] = max(c[2], int(M))
++
++
++def _g564_dump():
++    path = os.environ.get("UNSLOTH_G564_CENSUS")
++    if not path:
++        return
++    try:
++        import json as _json
++        from unsloth_zoo.temporary_patches import moe_grouped_fp16 as _mg
++        calls = dict(getattr(_mg, "GENERIC_CALLS", {}))
++    except Exception as e:
++        calls = {"error": repr(e)}
++    import json as _json
++    with open(path, "w") as f:
++        _json.dump({"policy": {"|".join(map(str, k)): v for k, v in _G564_POLICY.items()},
++                    "calls": _G564_CALLS, "generic_calls": calls,
++                    "rows_env": os.environ.get("UNSLOTH_G564_ROWS")}, f, indent = 1)
++
++
++import atexit as _atexit
++_atexit.register(_g564_dump)
+ _TRITON_GROUPED_MM_POLICY = {}
+ _GROUPED_MM_TRITON_STANDIN = False
+ 
+@@ -768,7 +799,12 @@ def _triton_grouped_mm_policy(index, kind, mode, disabled, override, standin = F
+             table = {} if sys.platform == "win32" else _TRITON_GROUPED_MM_AUTO_ROWS_ROCM
+         else:
+             table = _TRITON_GROUPED_MM_AUTO_ROWS
++        _g564 = os.environ.get("UNSLOTH_G564_ROWS")
++        if _g564:
++            import json as _json
++            table = dict(table); table[cap] = dict(table.get(cap, {}), **_json.loads(_g564))
+         limit = table.get(cap, {}).get(kind, 0)
++    _G564_POLICY[(kind, str(cap), bool(rocm))] = limit
+     if limit != 0 and override:
+         try:
+             limit = int(override)
+@@ -811,6 +847,8 @@ def _triton_grouped_mm_wanted(inputs, weight) -> bool:
+ def _triton_grouped_mm_rows_ok(device, M, E, K, N):
+     kind = _triton_grouped_mm_kind(K, N, E)
+     limit = _triton_grouped_mm_max_rows(device.index, kind)
++    if not torch.compiler.is_compiling():
++        _g564_count(kind, E, K, N, M, limit)
+     if kind == "lora" and limit > 0 and _triton_grouped_mm_lora_rank_scaled():
+         # Triton's LoRA cost grows with the rank, the per-expert loop's does not; ceil so no row is over budget.
+         M = (M * max(min(K, N), 16) + 15) // 16
+@@ -832,6 +870,8 @@ def _grouped_mm_triton_wgrad_impl(inputs, grad, offsets):
+         return _grouped_mm_fp16_wgrad_eager(inputs, grad, offsets).contiguous()
+     E, K, N = offsets.shape[0], inputs.shape[1], grad.shape[1]
+     dw_kind = "dw" if E >= 64 else "dw_few"
++    if min(K, N) > 32:
++        _g564_count(dw_kind, E, K, N, inputs.shape[0], _triton_grouped_mm_max_rows(inputs.device.index, dw_kind))
+     if min(K, N) > 32 and not _rows_within(_triton_grouped_mm_max_rows(inputs.device.index, dw_kind), inputs.shape[0], E):
+         # A trainable base stack's dW (full finetuning): cuBLAS beats the Triton reduction at these sizes.
+         return _grouped_mm_fp16_wgrad_eager(inputs, grad, offsets).contiguous()
