@@ -68,7 +68,7 @@ jobs:
           & $py -m pip install -q --upgrade pip
           & $py -m pip install -q --index-url https://repo.amd.com/rocm/whl-multi-arch/ "torch[device-gfx1151]==2.11.0+rocm7.14.0"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $py -m pip install -q "triton-windows<3.7" "transformers==5.18.0" "peft==0.22.0" "trl==1.19.0" accelerate datasets psutil packaging sentencepiece protobuf msgspec numpy
+          & $py -m pip install -q "triton-windows<3.7" "transformers==5.18.0" "peft==0.22.0" "trl==1.19.0" accelerate datasets psutil packaging sentencepiece protobuf msgspec numpy "torchao>=0.13.0" cut_cross_entropy einops tqdm wheel hf_transfer pillow regex typing_extensions filelock "requests>=2.32.4" certifi huggingface_hub
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $py "$env:GITHUB_WORKSPACE\amd_ci\lib\gate.py" --require rocm gpu --expect-arch gfx1151 `
             --min-gpus 1 --out "$env:AMD_CI_WORK\out\host_torch.json"
